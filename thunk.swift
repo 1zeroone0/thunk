@@ -704,6 +704,13 @@ enum WeekHelper {
 
 // MARK: - Fold Persistence & File Store
 
+func thunkHomeDirectory() -> URL {
+    if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
+        return URL(fileURLWithPath: envHome, isDirectory: true)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser
+}
+
 final class FoldStore {
     private struct PersistedState: Codable {
         var phase: String?
@@ -715,7 +722,7 @@ final class FoldStore {
     private(set) var phase: Phase = .dusk
 
     init() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = thunkHomeDirectory()
         self.stateURL = home.appendingPathComponent(".local/state/thunk.json")
         load()
     }
@@ -734,7 +741,7 @@ final class FoldStore {
         save()
     }
 
-    private func load() {
+    func load() {
         guard let data = try? Data(contentsOf: stateURL) else { return }
         if let wrapped = try? JSONDecoder().decode(PersistedState.self, from: data) {
             if let p = wrapped.phase, let parsed = Phase.parse(p) {
@@ -783,7 +790,7 @@ final class ScratchFileStore {
     var onExternalChange: ((ThunkDocument) -> Void)?
 
     init(weekId: String = WeekHelper.weekId()) {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = thunkHomeDirectory()
         self.directoryURL = home.appendingPathComponent("notes/scratch")
         self.currentWeekId = weekId
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
@@ -3757,7 +3764,7 @@ func runSelfTests() -> Int32 {
         }
     }
 
-    let samplePath = FileManager.default.homeDirectoryForCurrentUser
+    let samplePath = thunkHomeDirectory()
         .appendingPathComponent("notes/scratch/2026-W48.md")
     if let disk = try? String(contentsOf: samplePath, encoding: .utf8) {
         let diskDoc = ThunkDocument.parse(disk, weekId: "2026-W48")
@@ -3884,8 +3891,11 @@ func runSelfTests() -> Int32 {
     check(carried.threads == 2, "Expected 2 unfinished threads carried, got \(carried.threads)")
     check(carried.inboxItems == 2, "Expected 2 inbox items carried, got \(carried.inboxItems)")
 
+    // 10. TUI / CLI assertions (strictly in-memory)
+    failures.append(contentsOf: runTUISelfTests())
+
     if failures.isEmpty {
-        print("[self-test] ALL 9 TEST GROUPS PASSED")
+        print("[self-test] ALL 10 TEST GROUPS PASSED")
         return 0
     } else {
         for f in failures {
@@ -4062,39 +4072,85 @@ func renderSnapshot(phaseArg: String, outPath: String) -> Int32 {
 
 // MARK: - Entry Point
 
-let args = CommandLine.arguments
-if args.contains("--self-test") {
-    exit(runSelfTests())
-}
-if let snapIdx = args.firstIndex(of: "--snapshot"), snapIdx + 2 < args.count {
-    exit(renderSnapshot(phaseArg: args[snapIdx + 1], outPath: args[snapIdx + 2]))
-}
+@main
+enum ThunkMain {
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
 
-let lock = InstanceLock()
-let requestedAction = args.first(where: { $0 == "--toggle" || $0 == "--capture" || $0 == "--show" || $0 == "--palette" })
+        if args.contains("--self-test") {
+            exit(runSelfTests())
+        }
+        if let snapIdx = args.firstIndex(of: "--snapshot"), snapIdx + 2 < args.count {
+            exit(renderSnapshot(phaseArg: args[snapIdx + 1], outPath: args[snapIdx + 2]))
+        }
+        if args.contains("-h") || args.contains("--help") || args.first == "help" {
+            printCLIHelp()
+            exit(0)
+        }
 
-if let action = requestedAction, lock.isAnotherInstanceRunning() {
-    switch action {
-    case "--toggle":
-        notify_post("dev.roone.thunk.toggle")
-    case "--capture":
-        notify_post("dev.roone.thunk.capture")
-    case "--show":
-        notify_post("dev.roone.thunk.show")
-    case "--palette":
-        notify_post("dev.roone.thunk.palette")
-    default:
-        break
+        // GUI daemon & Darwin notification dispatch
+        let daemonActionFlags: Set<String> = ["--toggle", "--capture", "--show", "--palette"]
+        if args.contains("--daemon") || args.contains(where: { daemonActionFlags.contains($0) }) {
+            let lock = InstanceLock()
+            let requestedAction = args.first(where: { daemonActionFlags.contains($0) })
+
+            if let action = requestedAction, lock.isAnotherInstanceRunning() {
+                switch action {
+                case "--toggle":
+                    notify_post("dev.roone.thunk.toggle")
+                case "--capture":
+                    notify_post("dev.roone.thunk.capture")
+                case "--show":
+                    notify_post("dev.roone.thunk.show")
+                case "--palette":
+                    notify_post("dev.roone.thunk.palette")
+                default:
+                    break
+                }
+                exit(0)
+            }
+
+            if !lock.tryAcquire() {
+                exit(0)
+            }
+
+            let app = NSApplication.shared
+            let controller = ThunkAppController(startAction: requestedAction)
+            app.delegate = controller
+            app.run()
+            exit(0)
+        }
+
+        // Terminal / CLI modes (never acquire GUI daemon InstanceLock)
+        if let first = args.first {
+            let rest = Array(args.dropFirst())
+            switch first {
+            case "ls":
+                exit(runCLIList(rest))
+            case "up":
+                exit(runCLIUp(rest))
+            case "top", "--tui":
+                exit(runTUIMain(rest, startInCapture: false))
+            case "capture", "-c":
+                exit(runTUIMain(rest, startInCapture: true))
+            default:
+                if first.hasPrefix("--week") || first == "-w" {
+                    if isatty(STDOUT_FILENO) != 0 && isatty(STDIN_FILENO) != 0 {
+                        exit(runTUIMain(args, startInCapture: false))
+                    } else {
+                        exit(runCLIList(["--plain"] + args))
+                    }
+                }
+                fputs("thunk: unknown command '\(first)' (run 'thunk --help' for usage)\n", stderr)
+                exit(1)
+            }
+        }
+
+        // No arguments: TTY -> interactive TUI, piped -> ls --plain
+        if isatty(STDOUT_FILENO) != 0 && isatty(STDIN_FILENO) != 0 {
+            exit(runTUIMain([], startInCapture: false))
+        } else {
+            exit(runCLIList(["--plain"]))
+        }
     }
-    exit(0)
 }
-
-if !lock.tryAcquire() {
-    // Another daemon is already running and no action flag was passed
-    exit(0)
-}
-
-let app = NSApplication.shared
-let controller = ThunkAppController(startAction: requestedAction)
-app.delegate = controller
-app.run()

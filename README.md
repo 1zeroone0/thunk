@@ -20,7 +20,21 @@ cd thunk
 ./install.sh
 ```
 
-`install.sh` compiles `~/.local/bin/thunk` with `swiftc -O`, runs `--self-test`, and installs + starts the `dev.roone.thunk` LaunchAgent.
+`install.sh` compiles `~/.local/bin/thunk` with `swiftc -O`, runs `--self-test`, and installs + starts the `dev.roone.thunk` LaunchAgent (`thunk --daemon`).
+
+## Terminal & Rex Mobile Modes
+
+The same binary also runs directly in any terminal — including narrow ~54-column Rex mobile sessions — sharing 100% of the weekly Markdown model and fold state with zero external dependencies, using strictly host-respecting ANSI-16 output (no 24-bit RGB escapes or hardcoded cell backgrounds):
+
+| Command | Mode |
+|---|---|
+| `thunk` / `thunk top [--week YYYY-Www]` | Full-screen alt-screen interactive TUI (single-column + thread tab strip `< 96` cols; multi-column board `>= 96` cols). Falls back to `ls --plain` when piped. |
+| `thunk capture` / `thunk -c` | Opens full-screen TUI directly in `edit` mode on a fresh timestamped `Inbox` bullet. |
+| `thunk up [--week YYYY-Www]` | Compact inline ANSI-16 overview printed straight to scrollback for a 1-second glance. |
+| `thunk ls --json [--state ...] [--tag ...] [--week YYYY-Www]` | Structured JSON output for scripts and coding agents. |
+| `thunk ls --plain [--state ...] [--tag ...] [--week YYYY-Www]` | Clean plain-text Markdown output (zero ANSI escapes). |
+
+TUI mode never acquires the GUI daemon's instance lock: writes flush atomically and external changes reload automatically, so `thunk` in a terminal and `thunk --daemon` on macOS stay cleanly in sync. Supports SGR mouse-wheel scrolling, bracketed paste, UTF-8 word wrapping, and full keyboard parity (`hjkl`, `HJKL`, `>/<`, `Tab`/`Space`, `o`/`O`/`a`/`n`/`i`, `s`/`S`, `1`/`2`/`3`, `dd`/`Ctrl-d`, `u`/`Ctrl-r`, `z`, `/`, `:`, `q`).
 
 ## AeroSpace bindings
 

@@ -1,0 +1,2469 @@
+import Darwin
+import Foundation
+
+// MARK: - Host-Respecting ANSI-16 Palette & Escapes (Zero 24-bit RGB, Zero Cell Backgrounds)
+
+enum ANSI {
+    static let reset       = "\u{1B}[0m"
+    static let bold        = "\u{1B}[1m"
+    static let dim         = "\u{1B}[2m"
+    static let underline   = "\u{1B}[4m"
+    static let reverse     = "\u{1B}[7m"
+
+    // Standard ANSI-16 semantic foregrounds matching Design Grammar §4
+    static let red         = "\u{1B}[31m" // ANSI 1 — error (┆)
+    static let green       = "\u{1B}[32m" // ANSI 2 — done  (•)
+    static let yellow      = "\u{1B}[33m" // ANSI 3 — blocked (┃)
+    static let blue        = "\u{1B}[34m" // ANSI 4 — working (╵)
+    static let brightBlack = "\u{1B}[90m" // ANSI 8 — idle (◦)
+
+    // Screen / cursor / input mode controls
+    static let clearScreen  = "\u{1B}[2J\u{1B}[H"
+    static let clearEOL     = "\u{1B}[K"
+    static let hideCursor   = "\u{1B}[?25l"
+    static let showCursor   = "\u{1B}[?25h"
+    static let enterAlt     = "\u{1B}[?1049h"
+    static let exitAlt      = "\u{1B}[?1049l"
+    static let enablePaste  = "\u{1B}[?2004h"
+    static let disablePaste = "\u{1B}[?2004l"
+    static let enableMouse  = "\u{1B}[?1000h\u{1B}[?1006h"
+    static let disableMouse = "\u{1B}[?1006l\u{1B}[?1000l"
+
+    static func moveTo(row: Int, col: Int) -> String {
+        "\u{1B}[\(max(1, row));\(max(1, col))H"
+    }
+
+    static var colorDisabled: Bool {
+        if let noColor = ProcessInfo.processInfo.environment["NO_COLOR"], !noColor.isEmpty {
+            return true
+        }
+        return false
+    }
+}
+
+extension Stem {
+    var stateName: String {
+        switch self {
+        case .error:   return "error"
+        case .blocked: return "blocked"
+        case .working: return "working"
+        case .done:    return "done"
+        case .idle:    return "idle"
+        }
+    }
+
+    var ansiColor: String {
+        switch self {
+        case .error:   return ANSI.red
+        case .blocked: return ANSI.yellow
+        case .working: return ANSI.blue
+        case .done:    return ANSI.green
+        case .idle:    return ANSI.brightBlack
+        }
+    }
+
+    static func parseStateName(_ raw: String) -> Stem? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "error", "err", "┆":       return .error
+        case "blocked", "block", "┃":   return .blocked
+        case "working", "work", "╵":    return .working
+        case "done", "ok", "•":         return .done
+        case "idle", "◦":               return .idle
+        default:                        return nil
+        }
+    }
+}
+
+extension TriageTag {
+    var shortName: String {
+        switch self {
+        case .team: return "team"
+        case .keep: return "keep"
+        case .drop: return "drop"
+        }
+    }
+
+    var ansiColor: String {
+        switch self {
+        case .team: return ANSI.blue
+        case .keep: return ANSI.green
+        case .drop: return ANSI.red
+        }
+    }
+
+    static func parseName(_ raw: String) -> TriageTag? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "→", with: "")
+        switch cleaned {
+        case "team": return .team
+        case "keep": return .keep
+        case "drop": return .drop
+        default:     return nil
+        }
+    }
+}
+
+// MARK: - UTF-8 Display Width & Word Wrapping
+
+enum DisplayWidth {
+    static func scalarWidth(_ scalar: Unicode.Scalar) -> Int {
+        let v = scalar.value
+        if v == 0 || v < 0x20 || (v >= 0x7F && v < 0xA0) { return 0 }
+        if v < 0x7F { return 1 }
+
+        // Combining marks, variation selectors, zero-width joiners
+        if (v >= 0x0300 && v <= 0x036F) ||
+           (v >= 0x1AB0 && v <= 0x1AFF) ||
+           (v >= 0x1DC0 && v <= 0x1DFF) ||
+           (v >= 0x200B && v <= 0x200F) ||
+           (v >= 0x202A && v <= 0x202E) ||
+           (v >= 0x20D0 && v <= 0x20FF) ||
+           (v >= 0xFE00 && v <= 0xFE0F) ||
+           (v >= 0xFE20 && v <= 0xFE2F) ||
+           v == 0xFEFF ||
+           (v >= 0xE0100 && v <= 0xE01EF) {
+            return 0
+        }
+
+        // Box drawing, arrows, punctuation, geometric UI glyphs (stems ┆┃╵•◦, →, ▸, ─, │, ·, …)
+        if (v >= 0x2000 && v <= 0x206F) ||
+           (v >= 0x2190 && v <= 0x21FF) ||
+           (v >= 0x2500 && v <= 0x25FF) {
+            return 1
+        }
+
+        // Wide East Asian & Emoji blocks
+        if (v >= 0x1100 && v <= 0x115F) ||
+           v == 0x2329 || v == 0x232A ||
+           (v >= 0x2E80 && v <= 0x303E) ||
+           (v >= 0x3040 && v <= 0xA4CF) ||
+           (v >= 0xAC00 && v <= 0xD7A3) ||
+           (v >= 0xF900 && v <= 0xFAFF) ||
+           (v >= 0xFE10 && v <= 0xFE19) ||
+           (v >= 0xFE30 && v <= 0xFE6F) ||
+           (v >= 0xFF00 && v <= 0xFF60) ||
+           (v >= 0xFFE0 && v <= 0xFFE6) ||
+           (v >= 0x1F300 && v <= 0x1FAFF) ||
+           (v >= 0x20000 && v <= 0x3FFFD) {
+            return 2
+        }
+
+        return 1
+    }
+
+    static func charWidth(_ ch: Character) -> Int {
+        if ch == "\n" || ch == "\r" { return 0 }
+        if ch == "\t" { return 2 }
+        let scalars = ch.unicodeScalars
+        if scalars.contains(where: { $0.value == 0xFE0F || $0.value == 0x200D }) {
+            return 2
+        }
+        var total = 0
+        for s in scalars {
+            let w = scalarWidth(s)
+            if w == 2 { return 2 }
+            total = max(total, w)
+        }
+        return total
+    }
+
+    static func width(of text: String) -> Int {
+        var total = 0
+        for ch in text {
+            total += charWidth(ch)
+        }
+        return total
+    }
+
+    static func truncate(_ text: String, maxWidth: Int, ellipsis: String = "…") -> String {
+        guard maxWidth > 0 else { return "" }
+        if width(of: text) <= maxWidth { return text }
+        let ellW = width(of: ellipsis)
+        if maxWidth <= ellW {
+            var out = ""
+            var used = 0
+            for ch in text {
+                let w = charWidth(ch)
+                if used + w > maxWidth { break }
+                out.append(ch)
+                used += w
+            }
+            return out
+        }
+        let budget = maxWidth - ellW
+        var out = ""
+        var used = 0
+        for ch in text {
+            let w = charWidth(ch)
+            if used + w > budget { break }
+            out.append(ch)
+            used += w
+        }
+        return out + ellipsis
+    }
+
+    static func padRight(_ text: String, to width: Int) -> String {
+        let w = self.width(of: text)
+        if w >= width { return text }
+        return text + String(repeating: " ", count: width - w)
+    }
+
+    struct WrappedSegment {
+        let text: String
+        let startCharIndex: Int
+        let endCharIndex: Int // exclusive
+        let width: Int
+    }
+
+    /// Word-wraps `chars` at display width `maxWidth`, tracking exact grapheme indices for cursor mapping.
+    static func wrapChars(_ chars: [Character], maxWidth: Int) -> [WrappedSegment] {
+        let limit = max(1, maxWidth)
+        if chars.isEmpty {
+            return [WrappedSegment(text: "", startCharIndex: 0, endCharIndex: 0, width: 0)]
+        }
+
+        var segments: [WrappedSegment] = []
+        var lineStart = 0
+        var i = 0
+        var lineWidth = 0
+        var lastBreakAfterSpace: Int? = nil
+
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\n" {
+                let slice = String(chars[lineStart..<i])
+                segments.append(WrappedSegment(text: slice, startCharIndex: lineStart, endCharIndex: i, width: lineWidth))
+                i += 1
+                lineStart = i
+                lineWidth = 0
+                lastBreakAfterSpace = nil
+                continue
+            }
+
+            let w = charWidth(ch)
+            if lineWidth + w > limit && i > lineStart {
+                if let brk = lastBreakAfterSpace, brk > lineStart {
+                    // Trim trailing spaces at wrap point visually while preserving char index mapping
+                    var visualEnd = brk
+                    while visualEnd > lineStart && chars[visualEnd - 1] == " " {
+                        visualEnd -= 1
+                    }
+                    let slice = String(chars[lineStart..<visualEnd])
+                    segments.append(WrappedSegment(
+                        text: slice,
+                        startCharIndex: lineStart,
+                        endCharIndex: brk,
+                        width: width(of: slice)
+                    ))
+                    lineStart = brk
+                    i = brk
+                    lineWidth = 0
+                    lastBreakAfterSpace = nil
+                    continue
+                } else {
+                    let slice = String(chars[lineStart..<i])
+                    segments.append(WrappedSegment(text: slice, startCharIndex: lineStart, endCharIndex: i, width: lineWidth))
+                    lineStart = i
+                    lineWidth = 0
+                    lastBreakAfterSpace = nil
+                    continue
+                }
+            }
+
+            lineWidth += w
+            i += 1
+            if ch == " " {
+                lastBreakAfterSpace = i
+            }
+        }
+
+        if lineStart <= chars.count {
+            let slice = String(chars[lineStart..<chars.count])
+            segments.append(WrappedSegment(text: slice, startCharIndex: lineStart, endCharIndex: chars.count, width: lineWidth))
+        }
+
+        return segments
+    }
+
+    static func wrap(_ text: String, maxWidth: Int) -> [WrappedSegment] {
+        wrapChars(Array(text), maxWidth: maxWidth)
+    }
+
+    static func visibleWidthStrippingANSI(_ styled: String) -> Int {
+        var w = 0
+        var inEsc = false
+        for ch in styled {
+            if inEsc {
+                if ch.isASCII, let v = ch.asciiValue, (0x40...0x7E).contains(v) {
+                    inEsc = false
+                }
+                continue
+            }
+            if ch == "\u{1B}" {
+                inEsc = true
+                continue
+            }
+            w += charWidth(ch)
+        }
+        return w
+    }
+}
+
+// MARK: - POSIX Signal-Safe Terminal Lifecycle
+
+private var gOrigTermios = termios()
+private var gTermRawActive: sig_atomic_t = 0
+private var gWinchFlag: sig_atomic_t = 0
+private var gTerminateFlag: sig_atomic_t = 0
+
+private let gRestoreSequenceBytes: [UInt8] = Array(
+    (ANSI.reset + ANSI.disableMouse + ANSI.disablePaste + ANSI.showCursor + ANSI.exitAlt).utf8
+)
+
+private func writeAllFD(_ fd: Int32, bytes: UnsafePointer<UInt8>, count: Int) {
+    var written = 0
+    while written < count {
+        let n = Darwin.write(fd, bytes.advanced(by: written), count - written)
+        if n > 0 {
+            written += n
+        } else if n < 0 && errno == EINTR {
+            continue
+        } else {
+            break
+        }
+    }
+}
+
+private func writeStringFD(_ fd: Int32, _ str: String) {
+    let bytes = Array(str.utf8)
+    bytes.withUnsafeBufferPointer { buf in
+        guard let base = buf.baseAddress else { return }
+        writeAllFD(fd, bytes: base, count: buf.count)
+    }
+}
+
+private func restoreTerminalSignalSafe() {
+    if gTermRawActive != 0 {
+        gTermRawActive = 0
+        var orig = gOrigTermios
+        _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig)
+        gRestoreSequenceBytes.withUnsafeBufferPointer { buf in
+            if let base = buf.baseAddress {
+                writeAllFD(STDOUT_FILENO, bytes: base, count: buf.count)
+            }
+        }
+    }
+}
+
+private func handleWinchSignal(_ sig: Int32) {
+    gWinchFlag = 1
+}
+
+private func handleTerminateSignal(_ sig: Int32) {
+    gTerminateFlag = sig
+    restoreTerminalSignalSafe()
+}
+
+private func handleAtExit() {
+    restoreTerminalSignalSafe()
+}
+
+final class TerminalSession {
+    private var active = false
+
+    static func size() -> (cols: Int, rows: Int) {
+        var ws = winsize()
+        if ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0, ws.ws_col > 0, ws.ws_row > 0 {
+            return (Int(ws.ws_col), Int(ws.ws_row))
+        }
+        let env = ProcessInfo.processInfo.environment
+        if let c = env["COLUMNS"].flatMap(Int.init), let r = env["LINES"].flatMap(Int.init), c > 0, r > 0 {
+            return (c, r)
+        }
+        return (80, 24)
+    }
+
+    func enter() -> Bool {
+        guard isatty(STDIN_FILENO) != 0, isatty(STDOUT_FILENO) != 0 else { return false }
+        guard tcgetattr(STDIN_FILENO, &gOrigTermios) == 0 else { return false }
+
+        var raw = gOrigTermios
+        cfmakeraw(&raw)
+        withUnsafeMutableBytes(of: &raw.c_cc) { ptr in
+            ptr[Int(VMIN)] = 0
+            ptr[Int(VTIME)] = 0
+        }
+        guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0 else { return false }
+
+        gTermRawActive = 1
+        gWinchFlag = 0
+        gTerminateFlag = 0
+        active = true
+
+        atexit(handleAtExit)
+
+        var winchAction = sigaction()
+        winchAction.__sigaction_u.__sa_handler = handleWinchSignal
+        sigemptyset(&winchAction.sa_mask)
+        winchAction.sa_flags = 0 // Do not set SA_RESTART so poll() wakes on resize
+        sigaction(SIGWINCH, &winchAction, nil)
+
+        var termAction = sigaction()
+        termAction.__sigaction_u.__sa_handler = handleTerminateSignal
+        sigemptyset(&termAction.sa_mask)
+        termAction.sa_flags = 0
+        sigaction(SIGINT, &termAction, nil)
+        sigaction(SIGTERM, &termAction, nil)
+
+        writeStringFD(
+            STDOUT_FILENO,
+            ANSI.enterAlt + ANSI.hideCursor + ANSI.enablePaste + ANSI.enableMouse + ANSI.clearScreen
+        )
+        return true
+    }
+
+    func leave() {
+        guard active else { return }
+        active = false
+        restoreTerminalSignalSafe()
+    }
+
+    deinit {
+        leave()
+    }
+}
+
+// MARK: - Terminal Input Event Parser (UTF-8, Arrows, Bracketed Paste, SGR Mouse)
+
+enum TUIEvent: Equatable {
+    case char(Character)
+    case enter
+    case escape
+    case backspace
+    case delete
+    case tab
+    case shiftTab
+    case up, down, left, right
+    case home, end, pageUp, pageDown
+    case ctrl(Character)
+    case paste(String)
+    case mouseWheel(delta: Int, col: Int, row: Int)
+    case mouseClick(col: Int, row: Int)
+    case resize
+    case timeout
+    case eof
+}
+
+final class InputReader {
+    private var buffer: [UInt8] = []
+    private let fd: Int32
+
+    init(fd: Int32 = STDIN_FILENO) {
+        self.fd = fd
+    }
+
+    private func pollForData(timeoutMs: Int32) -> Int32 {
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return Darwin.poll(&pfd, 1, timeoutMs)
+    }
+
+    private func readMore(timeoutMs: Int32) -> Int {
+        let ready = pollForData(timeoutMs: timeoutMs)
+        if ready <= 0 { return Int(ready) }
+        var tmp = [UInt8](repeating: 0, count: 1024)
+        let n = Darwin.read(fd, &tmp, tmp.count)
+        if n > 0 {
+            buffer.append(contentsOf: tmp[0..<n])
+            return n
+        }
+        return n == 0 ? -999 : -1 // -999 = EOF
+    }
+
+    func nextEvent(timeoutMs: Int32 = 200) -> TUIEvent {
+        if gWinchFlag != 0 {
+            gWinchFlag = 0
+            return .resize
+        }
+        if gTerminateFlag != 0 {
+            return .eof
+        }
+
+        if buffer.isEmpty {
+            let res = readMore(timeoutMs: timeoutMs)
+            if gWinchFlag != 0 {
+                gWinchFlag = 0
+                return .resize
+            }
+            if gTerminateFlag != 0 || res == -999 {
+                return .eof
+            }
+            if buffer.isEmpty {
+                return .timeout
+            }
+        }
+
+        let b0 = buffer[0]
+
+        // ESC or escape sequence
+        if b0 == 0x1B {
+            if buffer.count == 1 {
+                _ = readMore(timeoutMs: 25)
+            }
+            if buffer.count == 1 {
+                buffer.removeFirst()
+                return .escape
+            }
+            let b1 = buffer[1]
+            if b1 == UInt8(ascii: "[") {
+                return parseCSI()
+            } else if b1 == UInt8(ascii: "O") {
+                if buffer.count < 3 { _ = readMore(timeoutMs: 20) }
+                if buffer.count >= 3 {
+                    let b2 = buffer[2]
+                    buffer.removeFirst(3)
+                    switch b2 {
+                    case UInt8(ascii: "A"): return .up
+                    case UInt8(ascii: "B"): return .down
+                    case UInt8(ascii: "C"): return .right
+                    case UInt8(ascii: "D"): return .left
+                    case UInt8(ascii: "H"): return .home
+                    case UInt8(ascii: "F"): return .end
+                    default: return .timeout
+                    }
+                }
+                buffer.removeFirst(min(2, buffer.count))
+                return .escape
+            } else {
+                // Unknown alt-sequence: consume ESC cleanly
+                buffer.removeFirst()
+                return .escape
+            }
+        }
+
+        // Control characters
+        if b0 == 0x0D || b0 == 0x0A {
+            buffer.removeFirst()
+            return .enter
+        }
+        if b0 == 0x09 {
+            buffer.removeFirst()
+            return .tab
+        }
+        if b0 == 0x7F || b0 == 0x08 {
+            buffer.removeFirst()
+            return .backspace
+        }
+        if b0 >= 0x01 && b0 <= 0x1A {
+            buffer.removeFirst()
+            let ch = Character(UnicodeScalar(UInt32(b0) + 96)!)
+            return .ctrl(ch)
+        }
+        if b0 < 0x20 {
+            buffer.removeFirst()
+            return .timeout
+        }
+
+        // UTF-8 sequence
+        let expectedLen: Int
+        if b0 < 0x80 {
+            expectedLen = 1
+        } else if (b0 & 0xE0) == 0xC0 {
+            expectedLen = 2
+        } else if (b0 & 0xF0) == 0xE0 {
+            expectedLen = 3
+        } else if (b0 & 0xF8) == 0xF0 {
+            expectedLen = 4
+        } else {
+            buffer.removeFirst()
+            return .timeout
+        }
+
+        while buffer.count < expectedLen {
+            let n = readMore(timeoutMs: 20)
+            if n <= 0 { break }
+        }
+        let take = min(expectedLen, buffer.count)
+        let slice = Array(buffer[0..<take])
+        buffer.removeFirst(take)
+        if let str = String(bytes: slice, encoding: .utf8), let ch = str.first {
+            return .char(ch)
+        }
+        return .timeout
+    }
+
+    private func parseCSI() -> TUIEvent {
+        // buffer starts with 0x1B, '['
+        var idx = 2
+        var attempts = 0
+        while true {
+            while idx < buffer.count {
+                let b = buffer[idx]
+                if b >= 0x40 && b <= 0x7E {
+                    let params = Array(buffer[2..<idx])
+                    let finalByte = b
+                    buffer.removeFirst(idx + 1)
+                    return interpretCSI(params: params, finalByte: finalByte)
+                }
+                idx += 1
+                if idx > 64 {
+                    buffer.removeFirst(min(idx, buffer.count))
+                    return .timeout
+                }
+            }
+            attempts += 1
+            if attempts > 5 || readMore(timeoutMs: 25) <= 0 {
+                buffer.removeFirst(min(2, buffer.count))
+                return .escape
+            }
+        }
+    }
+
+    private func interpretCSI(params: [UInt8], finalByte: UInt8) -> TUIEvent {
+        let paramStr = String(bytes: params, encoding: .ascii) ?? ""
+
+        // Bracketed paste start: ESC [ 200 ~
+        if finalByte == UInt8(ascii: "~") && paramStr == "200" {
+            return readBracketedPaste()
+        }
+
+        // SGR mouse: ESC [ < btn ; col ; row M/m
+        if paramStr.hasPrefix("<") && (finalByte == UInt8(ascii: "M") || finalByte == UInt8(ascii: "m")) {
+            let parts = paramStr.dropFirst().split(separator: ";")
+            if parts.count == 3,
+               let btn = Int(parts[0]),
+               let col = Int(parts[1]),
+               let row = Int(parts[2]) {
+                let isPress = (finalByte == UInt8(ascii: "M"))
+                if (btn & 64) != 0 {
+                    // Wheel up = 64, wheel down = 65
+                    let delta = (btn & 1) == 0 ? -1 : 1
+                    return .mouseWheel(delta: delta, col: col, row: row)
+                }
+                if isPress && (btn & 3) == 0 && (btn & 32) == 0 {
+                    return .mouseClick(col: col, row: row)
+                }
+            }
+            return .timeout
+        }
+
+        switch finalByte {
+        case UInt8(ascii: "A"): return .up
+        case UInt8(ascii: "B"): return .down
+        case UInt8(ascii: "C"): return .right
+        case UInt8(ascii: "D"): return .left
+        case UInt8(ascii: "H"): return .home
+        case UInt8(ascii: "F"): return .end
+        case UInt8(ascii: "Z"): return .shiftTab
+        case UInt8(ascii: "~"):
+            switch paramStr {
+            case "1", "7": return .home
+            case "3":      return .delete
+            case "4", "8": return .end
+            case "5":      return .pageUp
+            case "6":      return .pageDown
+            default:       return .timeout
+            }
+        default:
+            return .timeout
+        }
+    }
+
+    private func readBracketedPaste() -> TUIEvent {
+        let endMarker: [UInt8] = [0x1B, UInt8(ascii: "["), UInt8(ascii: "2"), UInt8(ascii: "0"), UInt8(ascii: "1"), UInt8(ascii: "~")]
+        var pasted: [UInt8] = []
+        var idleReads = 0
+
+        while true {
+            if let range = findSubsequence(endMarker, in: buffer) {
+                pasted.append(contentsOf: buffer[0..<range.lowerBound])
+                buffer.removeFirst(range.upperBound)
+                break
+            }
+            if buffer.count > endMarker.count {
+                let keep = endMarker.count - 1
+                let safeCount = buffer.count - keep
+                pasted.append(contentsOf: buffer[0..<safeCount])
+                buffer.removeFirst(safeCount)
+            }
+            let n = readMore(timeoutMs: 100)
+            if n == -999 {
+                pasted.append(contentsOf: buffer)
+                buffer.removeAll()
+                break
+            } else if n <= 0 {
+                idleReads += 1
+                if idleReads >= 20 {
+                    pasted.append(contentsOf: buffer)
+                    buffer.removeAll()
+                    break
+                }
+            } else {
+                idleReads = 0
+            }
+        }
+
+        let str = String(decoding: pasted, as: UTF8.self)
+        return .paste(str)
+    }
+
+    private func findSubsequence(_ needle: [UInt8], in haystack: [UInt8]) -> Range<Int>? {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
+        let limit = haystack.count - needle.count
+        for i in 0...limit {
+            var match = true
+            for j in 0..<needle.count {
+                if haystack[i + j] != needle[j] {
+                    match = false
+                    break
+                }
+            }
+            if match {
+                return i..<(i + needle.count)
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - CLI Modes (`thunk --help`, `thunk ls`, `thunk up`)
+
+struct CLIOptions {
+    var weekId: String? = nil
+    var json: Bool = false
+    var plain: Bool = false
+    var stateFilter: Stem? = nil
+    var tagFilter: TriageTag? = nil
+    var error: String? = nil
+}
+
+func parseCLIOptions(_ args: [String]) -> CLIOptions {
+    var opts = CLIOptions()
+    var i = 0
+    while i < args.count {
+        let arg = args[i]
+        if arg == "--json" {
+            opts.json = true
+        } else if arg == "--plain" {
+            opts.plain = true
+        } else if arg == "--week" || arg == "-w" {
+            guard i + 1 < args.count else {
+                opts.error = "missing value for \(arg) (expected YYYY-Www)"
+                return opts
+            }
+            i += 1
+            let val = args[i].uppercased()
+            guard WeekHelper.isValidWeekId(val) else {
+                opts.error = "invalid week '\(args[i])' (expected YYYY-Www)"
+                return opts
+            }
+            opts.weekId = val
+        } else if arg.hasPrefix("--week=") {
+            let raw = String(arg.dropFirst("--week=".count))
+            let val = raw.uppercased()
+            guard WeekHelper.isValidWeekId(val) else {
+                opts.error = "invalid week '\(raw)' (expected YYYY-Www)"
+                return opts
+            }
+            opts.weekId = val
+        } else if arg == "--state" {
+            guard i + 1 < args.count else {
+                opts.error = "missing value for --state (error|blocked|working|done|idle)"
+                return opts
+            }
+            i += 1
+            guard let stem = Stem.parseStateName(args[i]) else {
+                opts.error = "invalid state '\(args[i])' (use error, blocked, working, done, or idle)"
+                return opts
+            }
+            opts.stateFilter = stem
+        } else if arg.hasPrefix("--state=") {
+            let raw = String(arg.dropFirst("--state=".count))
+            guard let stem = Stem.parseStateName(raw) else {
+                opts.error = "invalid state '\(raw)' (use error, blocked, working, done, or idle)"
+                return opts
+            }
+            opts.stateFilter = stem
+        } else if arg == "--tag" {
+            guard i + 1 < args.count else {
+                opts.error = "missing value for --tag (team|keep|drop)"
+                return opts
+            }
+            i += 1
+            guard let tag = TriageTag.parseName(args[i]) else {
+                opts.error = "invalid tag '\(args[i])' (use team, keep, or drop)"
+                return opts
+            }
+            opts.tagFilter = tag
+        } else if arg.hasPrefix("--tag=") {
+            let raw = String(arg.dropFirst("--tag=".count))
+            guard let tag = TriageTag.parseName(raw) else {
+                opts.error = "invalid tag '\(raw)' (use team, keep, or drop)"
+                return opts
+            }
+            opts.tagFilter = tag
+        } else {
+            opts.error = "unknown option '\(arg)' (run 'thunk --help' for usage)"
+            return opts
+        }
+        i += 1
+    }
+    return opts
+}
+
+func printCLIHelp() {
+    let text = """
+    thunk — native macOS & terminal scratchpad (~/notes/scratch/YYYY-Www.md)
+
+    usage:
+      thunk                         open interactive TUI (or ls --plain when piped)
+      thunk top [--week YYYY-Www]   open full-screen interactive TUI
+      thunk capture | -c            open TUI in edit mode on a new inbox bullet
+      thunk up  [--week YYYY-Www]   inline ANSI-16 overview printed to scrollback
+      thunk ls  [options]           structured output for scripts & agents
+        --json                      JSON output
+        --plain                     plain text output (no ANSI escapes)
+        --state <state>             filter: error|blocked|working|done|idle
+        --tag <tag>                 filter: team|keep|drop
+        --week <YYYY-Www>           target ISO week (default: current week)
+      thunk --help | -h             show this help
+
+    gui daemon:
+      thunk --daemon                run macOS floating AppKit daemon
+      thunk --toggle | --capture | --palette | --show
+      thunk --self-test             run self-test suite
+      thunk --snapshot <phase> <out.png>
+    """
+    print(text)
+}
+
+private struct FilteredColumnView {
+    let index: Int
+    let column: ThreadColumn
+    let items: [(entryIndex: Int, bullet: BulletItem)]
+}
+
+private func filterColumns(
+    document: ThunkDocument,
+    stateFilter: Stem?,
+    tagFilter: TriageTag?
+) -> [FilteredColumnView] {
+    var result: [FilteredColumnView] = []
+    for (colIdx, col) in document.columns.enumerated() {
+        if let tag = tagFilter, col.triage != tag {
+            continue
+        }
+        let allItems: [(Int, BulletItem)] = col.entries.enumerated().compactMap { idx, entry in
+            if case .item(let b) = entry { return (idx, b) }
+            return nil
+        }
+        if let st = stateFilter {
+            if col.stem == st {
+                result.append(FilteredColumnView(index: colIdx, column: col, items: allItems))
+            } else {
+                let matching = allItems.filter { $0.1.stem == st }
+                if !matching.isEmpty {
+                    result.append(FilteredColumnView(index: colIdx, column: col, items: matching))
+                }
+            }
+        } else {
+            result.append(FilteredColumnView(index: colIdx, column: col, items: allItems))
+        }
+    }
+    return result
+}
+
+func formatCLIList(
+    document: ThunkDocument,
+    filePath: String,
+    foldedKeys: Set<String>,
+    options: CLIOptions
+) -> String {
+    let filtered = filterColumns(
+        document: document,
+        stateFilter: options.stateFilter,
+        tagFilter: options.tagFilter
+    )
+
+    if options.json {
+        var threadsJSON: [[String: Any]] = []
+        var totalItems = 0
+        var stateCounts: [String: Int] = [
+            "error": 0, "blocked": 0, "working": 0, "done": 0, "idle": 0
+        ]
+
+        for entry in filtered {
+            let col = entry.column
+            stateCounts[col.stem.stateName, default: 0] += 1
+            var itemsJSON: [[String: Any]] = []
+            for (eIdx, bullet) in entry.items {
+                totalItems += 1
+                if let st = bullet.stem {
+                    stateCounts[st.stateName, default: 0] += 1
+                }
+                let isFolded = col.descendantCount(at: eIdx) > 0 &&
+                    foldedKeys.contains(bullet.foldKey(columnTitle: col.title))
+                var obj: [String: Any] = [
+                    "index": eIdx,
+                    "indent": bullet.indent,
+                    "text": bullet.text,
+                    "folded": isFolded
+                ]
+                obj["state"] = bullet.stem?.stateName ?? NSNull()
+                obj["stem"] = bullet.stem?.rawValue ?? NSNull()
+                itemsJSON.append(obj)
+            }
+            var colObj: [String: Any] = [
+                "index": entry.index,
+                "title": col.title,
+                "isInbox": col.isInbox,
+                "state": col.stem.stateName,
+                "stem": col.stem.rawValue,
+                "items": itemsJSON
+            ]
+            colObj["tag"] = col.triage?.shortName ?? NSNull()
+            threadsJSON.append(colObj)
+        }
+
+        let payload: [String: Any] = [
+            "week": document.weekId,
+            "path": filePath,
+            "threads": threadsJSON,
+            "counts": [
+                "threads": filtered.count,
+                "items": totalItems,
+                "error": stateCounts["error"] ?? 0,
+                "blocked": stateCounts["blocked"] ?? 0,
+                "working": stateCounts["working"] ?? 0,
+                "done": stateCounts["done"] ?? 0,
+                "idle": stateCounts["idle"] ?? 0
+            ]
+        ]
+
+        if let data = try? JSONSerialization.data(
+            withJSONObject: payload,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ), let str = String(data: data, encoding: .utf8) {
+            return str + "\n"
+        }
+        return "{}\n"
+    }
+
+    // Plain text output (zero ANSI escapes)
+    var lines: [String] = []
+    if filtered.isEmpty {
+        lines.append("# \(document.weekId) (0 matches)")
+        return lines.joined(separator: "\n") + "\n"
+    }
+    lines.append("# \(document.weekId)")
+    for entry in filtered {
+        lines.append("")
+        lines.append(entry.column.serializeHeader())
+        for (_, bullet) in entry.items {
+            lines.append(contentsOf: entry.column.serializeEntry(.item(bullet)))
+        }
+    }
+    return lines.joined(separator: "\n") + "\n"
+}
+
+func runCLIList(_ args: [String]) -> Int32 {
+    let opts = parseCLIOptions(args)
+    if let err = opts.error {
+        fputs("thunk ls: \(err)\n", stderr)
+        return 1
+    }
+    let weekId = opts.weekId ?? WeekHelper.weekId()
+    let store = ScratchFileStore(weekId: weekId)
+    let doc = store.loadCurrent()
+    let foldStore = FoldStore()
+    let out = formatCLIList(
+        document: doc,
+        filePath: store.fileURL().path,
+        foldedKeys: foldStore.foldedKeys(for: doc.weekId),
+        options: opts
+    )
+    writeStringFD(STDOUT_FILENO, out)
+    return 0
+}
+
+func formatCLIUp(
+    document: ThunkDocument,
+    foldedKeys: Set<String>,
+    cols: Int,
+    useColor: Bool
+) -> String {
+    let width = max(40, cols)
+    let engine = ThunkEngine(document: document, foldedKeys: foldedKeys)
+
+    func c(_ code: String, _ text: String) -> String {
+        useColor ? "\(code)\(text)\(ANSI.reset)" : text
+    }
+
+    var totalItems = 0
+    var counts: [Stem: Int] = [.error: 0, .blocked: 0, .working: 0, .done: 0, .idle: 0]
+    for col in document.columns {
+        counts[col.stem, default: 0] += 1
+        for entry in col.entries {
+            if case .item(let b) = entry {
+                totalItems += 1
+                if let st = b.stem { counts[st, default: 0] += 1 }
+            }
+        }
+    }
+
+    var out: [String] = []
+
+    // Header line (lowercase chrome)
+    let threadWord = document.columns.count == 1 ? "thread" : "threads"
+    let itemWord = totalItems == 1 ? "item" : "items"
+    let leftHeader = c(ANSI.bold, "thunk") +
+        c(ANSI.dim, " · \(document.weekId.lowercased()) · \(document.columns.count) \(threadWord) · \(totalItems) \(itemWord)")
+
+    var summaryParts: [String] = []
+    for st in [Stem.error, .blocked, .working, .done] {
+        let n = counts[st] ?? 0
+        if n > 0 {
+            summaryParts.append(c(st.ansiColor, "\(st.rawValue)\(n)"))
+        }
+    }
+    let rightHeader = summaryParts.joined(separator: " ")
+    let leftW = DisplayWidth.visibleWidthStrippingANSI(leftHeader)
+    let rightW = DisplayWidth.visibleWidthStrippingANSI(rightHeader)
+    if !rightHeader.isEmpty && leftW + 2 + rightW <= width {
+        out.append(leftHeader + String(repeating: " ", count: width - leftW - rightW) + rightHeader)
+    } else if !rightHeader.isEmpty {
+        out.append(leftHeader + "  " + rightHeader)
+    } else {
+        out.append(leftHeader)
+    }
+
+    out.append(c(ANSI.dim, String(repeating: "─", count: min(width, 72))))
+
+    for colIdx in document.columns.indices {
+        let col = document.columns[colIdx]
+        let visRows = engine.visibleRows(for: colIdx)
+        let itemCount = col.entries.reduce(0) { $0 + ($1.item != nil ? 1 : 0) }
+        var header = "\(c(col.stem.ansiColor, col.stem.rawValue)) \(c(ANSI.bold, col.title))"
+        if let tag = col.triage {
+            header += " \(c(tag.ansiColor, tag.rawValue))"
+        }
+        header += " \(c(ANSI.dim, "(\(itemCount))"))"
+        out.append(header)
+
+        if visRows.count <= 1 {
+            out.append(c(ANSI.dim, "  (empty)"))
+            continue
+        }
+
+        for row in visRows.dropFirst() {
+            guard let bullet = row.item else { continue }
+            let indentGuides = String(repeating: c(ANSI.dim, "│ "), count: bullet.indent)
+            let stemPart: String
+            if let st = bullet.stem {
+                stemPart = "\(c(st.ansiColor, st.rawValue)) "
+            } else {
+                stemPart = c(ANSI.dim, "· ")
+            }
+            let foldSuffix = row.isFolded ? " " + c(ANSI.dim, "▸ \(row.hiddenDescendantCount)") : ""
+            let foldSuffixW = row.isFolded ? DisplayWidth.width(of: " ▸ \(row.hiddenDescendantCount)") : 0
+
+            let prefixW = 2 + bullet.indent * 2 + 2
+            let availW = max(12, width - prefixW)
+            let wrapped = DisplayWidth.wrap(bullet.text, maxWidth: availW)
+            for (lineIdx, seg) in wrapped.enumerated() {
+                let lead = lineIdx == 0
+                    ? "  \(indentGuides)\(stemPart)"
+                    : "  \(indentGuides)  "
+                if lineIdx == wrapped.count - 1 && row.isFolded {
+                    if seg.width + foldSuffixW <= availW {
+                        out.append("\(lead)\(seg.text)\(foldSuffix)")
+                    } else {
+                        out.append("\(lead)\(DisplayWidth.truncate(seg.text, maxWidth: max(1, availW - foldSuffixW)))\(foldSuffix)")
+                    }
+                } else {
+                    out.append("\(lead)\(seg.text)")
+                }
+            }
+        }
+    }
+
+    return out.joined(separator: "\n") + (useColor ? ANSI.reset : "") + "\n"
+}
+
+func runCLIUp(_ args: [String]) -> Int32 {
+    let opts = parseCLIOptions(args)
+    if let err = opts.error {
+        fputs("thunk up: \(err)\n", stderr)
+        return 1
+    }
+    let weekId = opts.weekId ?? WeekHelper.weekId()
+    let store = ScratchFileStore(weekId: weekId)
+    let doc = store.loadCurrent()
+    let foldStore = FoldStore()
+    let (cols, _) = TerminalSession.size()
+    let out = formatCLIUp(
+        document: doc,
+        foldedKeys: foldStore.foldedKeys(for: doc.weekId),
+        cols: cols,
+        useColor: !ANSI.colorDisabled
+    )
+    writeStringFD(STDOUT_FILENO, out)
+    return 0
+}
+
+// MARK: - Full-Screen Interactive TUI (`thunk`, `thunk top`, `thunk capture`)
+
+final class ThunkTUI {
+    private let store: ScratchFileStore
+    private let foldStore: FoldStore
+    private var engine: ThunkEngine
+    private let session = TerminalSession()
+    private let reader = InputReader()
+
+    private var cols: Int = 80
+    private var rows: Int = 24
+    private var running: Bool = true
+    private var needsRender: Bool = true
+
+    // Inline editor state (grapheme-safe)
+    private var editChars: [Character] = []
+    private var editCursor: Int = 0
+    private var editIsNew: Bool = false
+
+    // Filter / command bar state
+    private var barChars: [Character] = []
+    private var barCursor: Int = 0
+
+    // Transient status message & pending delete timeout
+    private var statusText: String? = nil
+    private var statusExpiry: Date? = nil
+    private var pendingDeleteExpiry: Date? = nil
+    private var lastExternalCheck: Date = Date()
+
+    // Viewport scrolling state
+    private var colScrollTop: [Int: Int] = [:]
+    private var wideColWindowStart: Int = 0
+
+    private let wideThreshold = 96
+
+    init(weekId: String, startInCapture: Bool) {
+        self.store = ScratchFileStore(weekId: weekId)
+        self.foldStore = FoldStore()
+        let doc = store.loadCurrent()
+        self.engine = ThunkEngine(document: doc, foldedKeys: foldStore.foldedKeys(for: doc.weekId))
+        if startInCapture {
+            _ = engine.insertInboxCapture()
+            saveAtomic()
+            beginEdit(isNew: true)
+        }
+    }
+
+    func run() -> Int32 {
+        guard session.enter() else {
+            // Non-TTY fallback: print plain output cleanly
+            let out = formatCLIList(
+                document: engine.document,
+                filePath: store.fileURL().path,
+                foldedKeys: engine.foldedKeys,
+                options: CLIOptions(plain: true)
+            )
+            writeStringFD(STDOUT_FILENO, out)
+            return 0
+        }
+        defer {
+            saveAtomic()
+            session.leave()
+        }
+
+        let sz = TerminalSession.size()
+        cols = max(20, sz.cols)
+        rows = max(8, sz.rows)
+
+        render()
+
+        while running {
+            let ev = reader.nextEvent(timeoutMs: 200)
+            let now = Date()
+
+            if let exp = statusExpiry, now >= exp {
+                statusText = nil
+                statusExpiry = nil
+                needsRender = true
+            }
+            if engine.pendingDeleteKey, let exp = pendingDeleteExpiry, now >= exp {
+                engine.pendingDeleteKey = false
+                pendingDeleteExpiry = nil
+                needsRender = true
+            }
+
+            switch ev {
+            case .eof:
+                running = false
+            case .resize:
+                let newSz = TerminalSession.size()
+                cols = max(20, newSz.cols)
+                rows = max(8, newSz.rows)
+                needsRender = true
+            case .timeout:
+                if engine.mode == .nav && now.timeIntervalSince(lastExternalCheck) >= 1.0 {
+                    lastExternalCheck = now
+                    if let updated = store.checkExternalChange() {
+                        engine.document = updated
+                        foldStore.load()
+                        engine.foldedKeys = foldStore.foldedKeys(for: updated.weekId)
+                        engine.clampSelection()
+                        flashStatus("reloaded from disk")
+                        needsRender = true
+                    }
+                }
+            default:
+                handleEvent(ev)
+                needsRender = true
+            }
+
+            if running && needsRender {
+                render()
+                needsRender = false
+            }
+        }
+
+        return 0
+    }
+
+    // MARK: Persistence & Sync Helpers
+
+    private func saveAtomic() {
+        store.flushPendingSave(document: engine.document)
+    }
+
+    private func saveFolds() {
+        foldStore.setFoldedKeys(engine.foldedKeys, for: engine.document.weekId)
+    }
+
+    private func flashStatus(_ message: String, duration: TimeInterval = 3.5) {
+        statusText = message.lowercased()
+        statusExpiry = Date().addingTimeInterval(duration)
+    }
+
+    private func formatEngineDeleteStatus() {
+        if let msg = engine.statusMessage {
+            let cleaned = msg
+                .replacingOccurrences(of: " / ⌘Z to", with: "")
+                .lowercased()
+            flashStatus(cleaned)
+        }
+    }
+
+    // MARK: Event Dispatch
+
+    private func handleEvent(_ ev: TUIEvent) {
+        if case .ctrl("c") = ev {
+            if case .edit = engine.mode {
+                commitCurrentEditAndExit()
+            }
+            saveAtomic()
+            running = false
+            return
+        }
+
+        switch engine.mode {
+        case .nav:
+            handleNavEvent(ev)
+        case .edit:
+            handleEditEvent(ev)
+        case .filter:
+            handleFilterEvent(ev)
+        case .command:
+            handleCommandEvent(ev)
+        }
+    }
+
+    // MARK: NAV Mode
+
+    private func handleNavEvent(_ ev: TUIEvent) {
+        // SGR mouse wheel works anywhere in NAV
+        if case .mouseWheel(let delta, _, _) = ev {
+            engine.moveRow(delta: delta)
+            return
+        }
+        if case .mouseClick = ev {
+            return
+        }
+
+        // Esc unwind ladder (never accidentally quits SSH on stray Esc)
+        if ev == .escape {
+            if engine.pendingDeleteKey {
+                engine.pendingDeleteKey = false
+                pendingDeleteExpiry = nil
+                return
+            }
+            if !engine.filterQuery.isEmpty {
+                engine.filterQuery = ""
+                engine.clampSelection()
+                flashStatus("filter cleared")
+                return
+            }
+            if engine.isZoomed {
+                engine.isZoomed = false
+                return
+            }
+            return
+        }
+
+        // Handle pending 'd' for 'dd' delete
+        if engine.pendingDeleteKey {
+            engine.pendingDeleteKey = false
+            pendingDeleteExpiry = nil
+            if ev == .char("d") {
+                if engine.deleteFocused() {
+                    saveAtomic()
+                    formatEngineDeleteStatus()
+                } else {
+                    formatEngineDeleteStatus()
+                }
+                return
+            }
+            // Fall through to process non-'d' key normally
+        }
+
+        switch ev {
+        case .left, .char("h"):
+            engine.moveColumn(delta: -1)
+        case .right, .char("l"):
+            engine.moveColumn(delta: 1)
+        case .down, .char("j"):
+            engine.moveRow(delta: 1)
+        case .up, .char("k"):
+            engine.moveRow(delta: -1)
+        case .pageDown:
+            for _ in 0..<max(1, (rows - 5) / 2) { engine.moveRow(delta: 1) }
+        case .pageUp:
+            for _ in 0..<max(1, (rows - 5) / 2) { engine.moveRow(delta: -1) }
+        case .char("H"):
+            if engine.moveSubtreeHorizontal(delta: -1) { saveAtomic() }
+        case .char("L"):
+            if engine.moveSubtreeHorizontal(delta: 1) { saveAtomic() }
+        case .char("J"):
+            if engine.moveSubtreeVertical(delta: 1) { saveAtomic() }
+        case .char("K"):
+            if engine.moveSubtreeVertical(delta: -1) { saveAtomic() }
+        case .char(">"):
+            if engine.demoteSubtree() { saveAtomic() }
+        case .char("<"):
+            if engine.promoteSubtree() { saveAtomic() }
+        case .tab, .char(" "):
+            if engine.toggleFold() { saveFolds() }
+        case .char("o"):
+            _ = engine.insertSibling(below: true)
+            saveAtomic()
+            beginEdit(isNew: true)
+        case .char("O"):
+            _ = engine.insertSibling(below: false)
+            saveAtomic()
+            beginEdit(isNew: true)
+        case .char("a"):
+            _ = engine.insertInboxCapture()
+            saveAtomic()
+            beginEdit(isNew: true)
+        case .char("i"), .enter:
+            beginEdit(isNew: false)
+        case .char("n"):
+            _ = engine.createNewThread()
+            saveAtomic()
+            beginEdit(isNew: true)
+        case .char("s"):
+            if engine.cycleStem(clearItemStem: false) { saveAtomic() }
+        case .char("S"):
+            if engine.cycleStem(clearItemStem: true) { saveAtomic() }
+        case .char("1"):
+            if engine.toggleTriage(.team) { saveAtomic() }
+        case .char("2"):
+            if engine.toggleTriage(.keep) { saveAtomic() }
+        case .char("3"):
+            if engine.toggleTriage(.drop) { saveAtomic() }
+        case .char("d"):
+            engine.pendingDeleteKey = true
+            pendingDeleteExpiry = Date().addingTimeInterval(1.5)
+        case .ctrl("d"):
+            if engine.deleteFocused() {
+                saveAtomic()
+                formatEngineDeleteStatus()
+            } else {
+                formatEngineDeleteStatus()
+            }
+        case .backspace, .delete:
+            // Never delete on plain Backspace!
+            flashStatus("use dd or ctrl-d to delete · u undo")
+        case .char("u"):
+            if engine.undo() {
+                saveAtomic()
+                flashStatus("undo")
+            } else {
+                flashStatus("nothing to undo")
+            }
+        case .char("U"), .ctrl("r"):
+            if engine.redo() {
+                saveAtomic()
+                flashStatus("redo")
+            } else {
+                flashStatus("nothing to redo")
+            }
+        case .char("y"):
+            let (md, label) = engine.focusedMarkdown()
+            if !md.isEmpty {
+                let b64 = Data(md.utf8).base64EncodedString()
+                writeStringFD(STDOUT_FILENO, "\u{1B}]52;c;\(b64)\u{07}")
+                flashStatus(label)
+            }
+        case .char("z"):
+            engine.isZoomed.toggle()
+        case .char("/"):
+            engine.mode = .filter
+            barChars = Array(engine.filterQuery)
+            barCursor = barChars.count
+        case .char(":"):
+            engine.mode = .command
+            barChars = []
+            barCursor = 0
+        case .char("q"):
+            saveAtomic()
+            running = false
+        default:
+            break
+        }
+    }
+
+    // MARK: EDIT Mode
+
+    private func currentFocusedText() -> String {
+        guard engine.selection.colIndex < engine.document.columns.count else { return "" }
+        let col = engine.document.columns[engine.selection.colIndex]
+        if let eIdx = engine.selection.entryIndex,
+           eIdx < col.entries.count,
+           case .item(let bullet) = col.entries[eIdx] {
+            return bullet.text
+        }
+        return col.title
+    }
+
+    private func beginEdit(isNew: Bool) {
+        engine.mode = .edit(isNew: isNew)
+        editIsNew = isNew
+        editChars = Array(currentFocusedText())
+        editCursor = editChars.count
+    }
+
+    private func commitCurrentEditAndExit() {
+        let text = String(editChars)
+        _ = engine.commitEdit(text: text, isNew: editIsNew)
+        saveAtomic()
+        engine.mode = .nav
+        editChars = []
+        editCursor = 0
+    }
+
+    private func handleEditEvent(_ ev: TUIEvent) {
+        let isHeader = (engine.selection.entryIndex == nil)
+
+        switch ev {
+        case .escape:
+            commitCurrentEditAndExit()
+
+        case .enter:
+            let text = String(editChars)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isHeader {
+                commitCurrentEditAndExit()
+            } else if editIsNew && trimmed.isEmpty {
+                commitCurrentEditAndExit()
+            } else {
+                _ = engine.commitEdit(text: text, isNew: editIsNew)
+                saveAtomic()
+                _ = engine.insertSibling(below: true)
+                saveAtomic()
+                beginEdit(isNew: true)
+            }
+
+        case .tab:
+            guard !isHeader else { return }
+            syncDraftIntoFocusedBullet()
+            if engine.demoteSubtree() {
+                saveAtomic()
+            }
+
+        case .shiftTab:
+            guard !isHeader else { return }
+            syncDraftIntoFocusedBullet()
+            if engine.promoteSubtree() {
+                saveAtomic()
+            }
+
+        case .left, .ctrl("b"):
+            editCursor = max(0, editCursor - 1)
+        case .right, .ctrl("f"):
+            editCursor = min(editChars.count, editCursor + 1)
+        case .home, .ctrl("a"):
+            editCursor = 0
+        case .end, .ctrl("e"):
+            editCursor = editChars.count
+
+        case .backspace:
+            if editCursor > 0 {
+                editChars.remove(at: editCursor - 1)
+                editCursor -= 1
+            }
+
+        case .delete, .ctrl("d"):
+            if editCursor < editChars.count {
+                editChars.remove(at: editCursor)
+            }
+
+        case .ctrl("u"):
+            if editCursor > 0 {
+                editChars.removeSubrange(0..<editCursor)
+                editCursor = 0
+            }
+
+        case .ctrl("k"):
+            if editCursor < editChars.count {
+                editChars.removeSubrange(editCursor..<editChars.count)
+            }
+
+        case .ctrl("w"):
+            var idx = editCursor
+            while idx > 0 && editChars[idx - 1].isWhitespace { idx -= 1 }
+            while idx > 0 && !editChars[idx - 1].isWhitespace { idx -= 1 }
+            if idx < editCursor {
+                editChars.removeSubrange(idx..<editCursor)
+                editCursor = idx
+            }
+
+        case .paste(let raw):
+            let cleaned = raw.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            if isHeader {
+                let single = cleaned.replacingOccurrences(of: "\n", with: " ")
+                let ins = Array(single)
+                editChars.insert(contentsOf: ins, at: editCursor)
+                editCursor += ins.count
+            } else {
+                let lines = cleaned.components(separatedBy: "\n")
+                let nonEmpty = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                if lines.count > 1 && nonEmpty.count > 1 {
+                    let prefix = String(editChars[0..<editCursor])
+                    let suffix = String(editChars[editCursor..<editChars.count])
+                    engine.splitPasteIntoBullets(lines: lines, currentPrefix: prefix, currentSuffix: suffix)
+                    saveAtomic()
+                    editIsNew = false
+                    editChars = Array(currentFocusedText())
+                    editCursor = editChars.count
+                } else {
+                    let single = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+                    let ins = Array(single)
+                    editChars.insert(contentsOf: ins, at: editCursor)
+                    editCursor += ins.count
+                }
+            }
+
+        case .char(let ch):
+            editChars.insert(ch, at: editCursor)
+            editCursor += 1
+
+        default:
+            break
+        }
+    }
+
+    private func syncDraftIntoFocusedBullet() {
+        guard let eIdx = engine.selection.entryIndex,
+              engine.selection.colIndex < engine.document.columns.count,
+              eIdx < engine.document.columns[engine.selection.colIndex].entries.count,
+              case .item(var bullet) = engine.document.columns[engine.selection.colIndex].entries[eIdx] else {
+            return
+        }
+        bullet.text = String(editChars)
+        engine.document.columns[engine.selection.colIndex].entries[eIdx] = .item(bullet)
+        editIsNew = false
+    }
+
+    // MARK: FILTER & COMMAND Modes
+
+    private func editBarBuffer(_ ev: TUIEvent) -> Bool {
+        switch ev {
+        case .left, .ctrl("b"):
+            barCursor = max(0, barCursor - 1)
+            return true
+        case .right, .ctrl("f"):
+            barCursor = min(barChars.count, barCursor + 1)
+            return true
+        case .home, .ctrl("a"):
+            barCursor = 0
+            return true
+        case .end, .ctrl("e"):
+            barCursor = barChars.count
+            return true
+        case .backspace:
+            if barCursor > 0 {
+                barChars.remove(at: barCursor - 1)
+                barCursor -= 1
+            }
+            return true
+        case .delete, .ctrl("d"):
+            if barCursor < barChars.count {
+                barChars.remove(at: barCursor)
+            }
+            return true
+        case .ctrl("u"):
+            if barCursor > 0 {
+                barChars.removeSubrange(0..<barCursor)
+                barCursor = 0
+            }
+            return true
+        case .ctrl("w"):
+            var idx = barCursor
+            while idx > 0 && barChars[idx - 1].isWhitespace { idx -= 1 }
+            while idx > 0 && !barChars[idx - 1].isWhitespace { idx -= 1 }
+            if idx < barCursor {
+                barChars.removeSubrange(idx..<barCursor)
+                barCursor = idx
+            }
+            return true
+        case .paste(let raw):
+            let single = raw.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: " ")
+            let ins = Array(single)
+            barChars.insert(contentsOf: ins, at: barCursor)
+            barCursor += ins.count
+            return true
+        case .char(let ch):
+            barChars.insert(ch, at: barCursor)
+            barCursor += 1
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleFilterEvent(_ ev: TUIEvent) {
+        switch ev {
+        case .escape:
+            engine.filterQuery = ""
+            engine.clampSelection()
+            engine.mode = .nav
+            barChars = []
+            barCursor = 0
+        case .enter:
+            // Keep filter active and return to NAV so user can navigate matches
+            engine.filterQuery = String(barChars)
+            engine.clampSelection()
+            engine.mode = .nav
+            barChars = []
+            barCursor = 0
+        default:
+            if editBarBuffer(ev) {
+                engine.filterQuery = String(barChars)
+                engine.clampSelection()
+            }
+        }
+    }
+
+    private func handleCommandEvent(_ ev: TUIEvent) {
+        switch ev {
+        case .escape:
+            engine.mode = .nav
+            barChars = []
+            barCursor = 0
+        case .enter:
+            let raw = String(barChars)
+            engine.mode = .nav
+            barChars = []
+            barCursor = 0
+            executeCommand(raw)
+        default:
+            _ = editBarBuffer(ev)
+        }
+    }
+
+    private func executeCommand(_ raw: String) {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+        guard let cmd = parts.first?.lowercased() else { return }
+
+        switch cmd {
+        case "q", "quit", "wq":
+            saveAtomic()
+            running = false
+
+        case "w", "write":
+            saveAtomic()
+            flashStatus("saved \(engine.document.weekId.lowercased())")
+
+        case "reload", "e":
+            let loaded = store.loadCurrent()
+            foldStore.load()
+            engine.document = loaded
+            engine.foldedKeys = foldStore.foldedKeys(for: loaded.weekId)
+            engine.clampSelection()
+            flashStatus("reloaded \(loaded.weekId.lowercased())")
+
+        case "week":
+            let arg = parts.dropFirst().first?.lowercased() ?? WeekHelper.weekId()
+            let targetWeek: String
+            if arg == "prev" {
+                targetWeek = WeekHelper.adjacentWeekId(from: engine.document.weekId, deltaWeeks: -1) ?? engine.document.weekId
+            } else if arg == "next" {
+                targetWeek = WeekHelper.adjacentWeekId(from: engine.document.weekId, deltaWeeks: 1) ?? engine.document.weekId
+            } else if arg == "current" || arg == "now" {
+                targetWeek = WeekHelper.weekId()
+            } else if WeekHelper.isValidWeekId(arg) {
+                targetWeek = arg.uppercased()
+            } else {
+                flashStatus("invalid week: \(arg) (use prev, next, or YYYY-Www)")
+                return
+            }
+            saveFolds()
+            let loaded = store.switchWeek(to: targetWeek)
+            engine = ThunkEngine(document: loaded, foldedKeys: foldStore.foldedKeys(for: loaded.weekId))
+            colScrollTop.removeAll()
+            wideColWindowStart = 0
+            flashStatus("switched to \(loaded.weekId.lowercased())")
+
+        case "carry":
+            let prevId = WeekHelper.adjacentWeekId(from: engine.document.weekId, deltaWeeks: -1)
+            var sourceDoc: ThunkDocument? = nil
+            var sourceName = ""
+            if let prevId, let doc = store.loadWeek(prevId) {
+                sourceDoc = doc
+                sourceName = prevId
+            } else {
+                let earlier = store.listAvailableWeeks().first(where: { $0 < engine.document.weekId })
+                if let earlier, let doc = store.loadWeek(earlier) {
+                    sourceDoc = doc
+                    sourceName = earlier
+                }
+            }
+            guard let prev = sourceDoc else {
+                flashStatus("no earlier week found")
+                return
+            }
+            let carried = engine.carryUnfinished(from: prev)
+            if carried.threads == 0 && carried.inboxItems == 0 {
+                flashStatus("nothing new to carry from \(sourceName.lowercased())")
+            } else {
+                saveAtomic()
+                flashStatus("carried \(carried.threads) threads, \(carried.inboxItems) inbox from \(sourceName.lowercased())")
+            }
+
+        case "zoom":
+            engine.isZoomed.toggle()
+
+        case "undo":
+            if engine.undo() {
+                saveAtomic()
+                flashStatus("undo")
+            } else {
+                flashStatus("nothing to undo")
+            }
+
+        case "redo":
+            if engine.redo() {
+                saveAtomic()
+                flashStatus("redo")
+            } else {
+                flashStatus("nothing to redo")
+            }
+
+        case "inbox":
+            _ = engine.insertInboxCapture()
+            saveAtomic()
+            beginEdit(isNew: true)
+
+        case "new-thread":
+            _ = engine.createNewThread()
+            saveAtomic()
+            beginEdit(isNew: true)
+
+        default:
+            flashStatus("unknown command: \(cmd)")
+        }
+    }
+
+    // MARK: Rendering (Host-Respecting ANSI-16 Frame Builder)
+
+    private struct StyledLine {
+        let content: String       // ANSI-16 styled text padded/clipped to targetWidth
+        let entryIndex: Int?      // nil = header, Int = entry index, -2 = empty placeholder
+        let isSelected: Bool
+    }
+
+    private func render() {
+        var frame = ANSI.hideCursor
+        var cursorPos: (row: Int, col: Int)? = nil
+
+        let visCols = engine.visibleColumnIndices()
+        let isSingleCol = (cols < wideThreshold) || engine.isZoomed
+
+        // Row 1: Top bar
+        frame += ANSI.moveTo(row: 1, col: 1) + renderTopBar(visColCount: visCols.count) + ANSI.clearEOL
+
+        if isSingleCol {
+            // Row 2: Horizontal thread tab strip
+            frame += ANSI.moveTo(row: 2, col: 1) + renderTabStrip(visCols: visCols) + ANSI.clearEOL
+            // Row 3: Dim divider rule
+            frame += ANSI.moveTo(row: 3, col: 1) + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset + ANSI.clearEOL
+
+            let viewportStartRow = 4
+            let viewportHeight = max(1, rows - 4)
+
+            if visCols.isEmpty {
+                for r in 0..<viewportHeight {
+                    let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + text + ANSI.clearEOL
+                }
+            } else {
+                let colIdx = visCols.contains(engine.selection.colIndex) ? engine.selection.colIndex : visCols[0]
+                let rendered = renderColumnLines(
+                    colIndex: colIdx,
+                    width: cols,
+                    isFocusedColumn: true,
+                    includeHeader: true
+                )
+                let scrollTop = adjustScrollTop(
+                    colIndex: colIdx,
+                    lines: rendered.lines,
+                    selectedLineRange: rendered.selectedRange,
+                    cursorLine: rendered.cursorLocal?.line,
+                    viewportHeight: viewportHeight
+                )
+
+                for r in 0..<viewportHeight {
+                    let lineIdx = scrollTop + r
+                    let lineStr = lineIdx < rendered.lines.count ? rendered.lines[lineIdx].content : ""
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + lineStr + ANSI.clearEOL
+                }
+
+                if let cLoc = rendered.cursorLocal {
+                    let screenRow = viewportStartRow + (cLoc.line - scrollTop)
+                    if screenRow >= viewportStartRow && screenRow < viewportStartRow + viewportHeight {
+                        cursorPos = (screenRow, min(cols, max(1, cLoc.col + 1)))
+                    }
+                }
+            }
+        } else {
+            // Wide multi-column Board of Trees (cols >= 96 and not zoomed)
+            let viewportStartRow = 4
+            let viewportHeight = max(1, rows - 4)
+
+            if visCols.isEmpty {
+                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.dim + "  no matches" + ANSI.reset + ANSI.clearEOL
+                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset + ANSI.clearEOL
+                for r in 0..<viewportHeight {
+                    let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + text + ANSI.clearEOL
+                }
+            } else {
+                let minColW = 28
+                let maxPanes = max(1, min(visCols.count, (cols + 1) / (minColW + 1)))
+                let focusedPos = visCols.firstIndex(of: engine.selection.colIndex) ?? 0
+                if focusedPos < wideColWindowStart {
+                    wideColWindowStart = focusedPos
+                } else if focusedPos >= wideColWindowStart + maxPanes {
+                    wideColWindowStart = focusedPos - maxPanes + 1
+                }
+                wideColWindowStart = max(0, min(wideColWindowStart, max(0, visCols.count - maxPanes)))
+
+                let paneCols = Array(visCols[wideColWindowStart..<min(visCols.count, wideColWindowStart + maxPanes)])
+                let sepCount = max(0, paneCols.count - 1)
+                let availTotal = max(paneCols.count, cols - sepCount)
+                let baseW = availTotal / paneCols.count
+                let remW = availTotal % paneCols.count
+
+                var paneWidths: [Int] = []
+                for idx in paneCols.indices {
+                    paneWidths.append(baseW + (idx < remW ? 1 : 0))
+                }
+
+                // Row 2: Column Headers side-by-side
+                var headerRowStr = ""
+                var ruleRowStr = ""
+                var xOffset = 0
+                var paneBodies: [([StyledLine], Int)] = []
+
+                for (pIdx, colIdx) in paneCols.enumerated() {
+                    let pw = paneWidths[pIdx]
+                    let isFocusedCol = (colIdx == engine.selection.colIndex)
+                    if pIdx > 0 {
+                        headerRowStr += "\(ANSI.dim)│\(ANSI.reset)"
+                        ruleRowStr += "\(ANSI.dim)┼\(ANSI.reset)"
+                        xOffset += 1
+                    }
+
+                    let hdr = renderWideColumnHeader(colIndex: colIdx, width: pw, isFocusedColumn: isFocusedCol)
+                    headerRowStr += hdr.content
+                    if let hdrCursorCol = hdr.cursorCol {
+                        cursorPos = (2, min(cols, xOffset + hdrCursorCol + 1))
+                    }
+                    ruleRowStr += "\(ANSI.dim)\(String(repeating: "─", count: pw))\(ANSI.reset)"
+
+                    let body = renderColumnLines(
+                        colIndex: colIdx,
+                        width: pw,
+                        isFocusedColumn: isFocusedCol,
+                        includeHeader: false
+                    )
+                    let scrollTop = adjustScrollTop(
+                        colIndex: colIdx,
+                        lines: body.lines,
+                        selectedLineRange: body.selectedRange,
+                        cursorLine: body.cursorLocal?.line,
+                        viewportHeight: viewportHeight
+                    )
+                    paneBodies.append((body.lines, scrollTop))
+
+                    if isFocusedCol, let cLoc = body.cursorLocal {
+                        let screenRow = viewportStartRow + (cLoc.line - scrollTop)
+                        if screenRow >= viewportStartRow && screenRow < viewportStartRow + viewportHeight {
+                            cursorPos = (screenRow, min(cols, xOffset + cLoc.col + 1))
+                        }
+                    }
+
+                    xOffset += pw
+                }
+
+                frame += ANSI.moveTo(row: 2, col: 1) + headerRowStr + ANSI.clearEOL
+                frame += ANSI.moveTo(row: 3, col: 1) + ruleRowStr + ANSI.clearEOL
+
+                // Rows 4..rows-1: Stitched multi-column body
+                for r in 0..<viewportHeight {
+                    var rowStr = ""
+                    for pIdx in paneCols.indices {
+                        let pw = paneWidths[pIdx]
+                        if pIdx > 0 {
+                            rowStr += "\(ANSI.dim)│\(ANSI.reset)"
+                        }
+                        let (lines, scrollTop) = paneBodies[pIdx]
+                        let idx = scrollTop + r
+                        if idx < lines.count {
+                            rowStr += lines[idx].content
+                        } else {
+                            rowStr += String(repeating: " ", count: pw)
+                        }
+                    }
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + rowStr + ANSI.clearEOL
+                }
+            }
+        }
+
+        // Bottom row: status / filter / command bar
+        let bottom = renderBottomBar()
+        frame += ANSI.moveTo(row: rows, col: 1) + bottom.content + ANSI.clearEOL
+        if let barCol = bottom.cursorCol {
+            cursorPos = (rows, min(cols, max(1, barCol + 1)))
+        }
+
+        if let pos = cursorPos {
+            frame += ANSI.moveTo(row: pos.row, col: pos.col) + ANSI.showCursor
+        }
+
+        writeStringFD(STDOUT_FILENO, frame)
+    }
+
+    private func renderTopBar(visColCount: Int) -> String {
+        let modeBadge: String
+        let modePlain: String
+        switch engine.mode {
+        case .nav:
+            if engine.pendingDeleteKey {
+                modePlain = "dd?"
+                modeBadge = "\(ANSI.bold)\(ANSI.red)dd?\(ANSI.reset)"
+            } else {
+                modePlain = "nav"
+                modeBadge = "\(ANSI.dim)nav\(ANSI.reset)"
+            }
+        case .edit:
+            modePlain = "edit"
+            modeBadge = "\(ANSI.bold)\(ANSI.blue)edit\(ANSI.reset)"
+        case .filter:
+            modePlain = "/ filter"
+            modeBadge = "\(ANSI.bold)\(ANSI.yellow)/ filter\(ANSI.reset)"
+        case .command:
+            modePlain = ": cmd"
+            modeBadge = "\(ANSI.bold)\(ANSI.yellow): cmd\(ANSI.reset)"
+        }
+
+        let weekLower = engine.document.weekId.lowercased()
+        let threadWord = visColCount == 1 ? "thread" : "threads"
+        var metaParts = ["\(weekLower)"]
+        if cols >= 44 {
+            metaParts.append("\(visColCount) \(threadWord)")
+        }
+        if engine.isZoomed && cols >= 54 {
+            metaParts.append("zoom")
+        }
+
+        let leftPlain = "thunk · " + metaParts.joined(separator: " · ")
+        let rightW = DisplayWidth.width(of: modePlain)
+        let maxLeftW = max(10, cols - rightW - 2)
+
+        let leftStyled: String
+        let actualLeftW: Int
+        if DisplayWidth.width(of: leftPlain) <= maxLeftW {
+            leftStyled = "\(ANSI.bold)thunk\(ANSI.reset)\(ANSI.dim) · \(metaParts.joined(separator: " · "))\(ANSI.reset)"
+            actualLeftW = DisplayWidth.width(of: leftPlain)
+        } else {
+            let shortMeta = DisplayWidth.truncate(" · \(weekLower)", maxWidth: max(0, maxLeftW - 5))
+            leftStyled = "\(ANSI.bold)thunk\(ANSI.reset)\(ANSI.dim)\(shortMeta)\(ANSI.reset)"
+            actualLeftW = 5 + DisplayWidth.width(of: shortMeta)
+        }
+
+        let gap = max(1, cols - actualLeftW - rightW)
+        return leftStyled + String(repeating: " ", count: gap) + modeBadge
+    }
+
+    private func renderTabStrip(visCols: [Int]) -> String {
+        guard !visCols.isEmpty else {
+            return "\(ANSI.dim)no threads\(ANSI.reset)"
+        }
+
+        let focusedIdx = visCols.firstIndex(of: engine.selection.colIndex) ?? 0
+        let maxTabTitleW = cols < 64 ? 14 : 22
+
+        struct TabItem {
+            let colIndex: Int
+            let isFocused: Bool
+            let plainWidth: Int
+            let styled: String
+        }
+
+        let tabs: [TabItem] = visCols.map { colIdx in
+            let col = engine.document.columns[colIdx]
+            let isFocused = (colIdx == engine.selection.colIndex)
+            let rawTitle = col.title.isEmpty ? "untitled" : col.title
+            let title = DisplayWidth.truncate(rawTitle, maxWidth: maxTabTitleW)
+            let titleW = DisplayWidth.width(of: title)
+            if isFocused {
+                // [stem title]
+                let plainW = 1 + 1 + 1 + titleW + 1
+                let styled = "\(ANSI.reverse)\(ANSI.bold)[\(col.stem.rawValue) \(title)]\(ANSI.reset)"
+                return TabItem(colIndex: colIdx, isFocused: true, plainWidth: plainW, styled: styled)
+            } else {
+                let plainW = 1 + 1 + titleW
+                let styled = "\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.dim)\(title)\(ANSI.reset)"
+                return TabItem(colIndex: colIdx, isFocused: false, plainWidth: plainW, styled: styled)
+            }
+        }
+
+        // Expand window around focusedIdx to fit inside `cols`
+        var start = focusedIdx
+        var end = focusedIdx
+        var usedW = tabs[focusedIdx].plainWidth
+
+        while true {
+            var expanded = false
+            if end + 1 < tabs.count {
+                let need = 2 + tabs[end + 1].plainWidth
+                let reserveLeft = start > 0 ? 2 : 0
+                let reserveRight = (end + 1 < tabs.count - 1) ? 2 : 0
+                if usedW + need + reserveLeft + reserveRight <= cols {
+                    end += 1
+                    usedW += need
+                    expanded = true
+                }
+            }
+            if start > 0 {
+                let need = 2 + tabs[start - 1].plainWidth
+                let reserveLeft = (start - 1 > 0) ? 2 : 0
+                let reserveRight = (end < tabs.count - 1) ? 2 : 0
+                if usedW + need + reserveLeft + reserveRight <= cols {
+                    start -= 1
+                    usedW += need
+                    expanded = true
+                }
+            }
+            if !expanded { break }
+        }
+
+        var parts: [String] = []
+        if start > 0 {
+            parts.append("\(ANSI.dim)‹\(ANSI.reset)")
+        }
+        for i in start...end {
+            parts.append(tabs[i].styled)
+        }
+        if end < tabs.count - 1 {
+            parts.append("\(ANSI.dim)›\(ANSI.reset)")
+        }
+
+        return parts.joined(separator: " ")
+    }
+
+    private func renderWideColumnHeader(
+        colIndex: Int,
+        width: Int,
+        isFocusedColumn: Bool
+    ) -> (content: String, cursorCol: Int?) {
+        let col = engine.document.columns[colIndex]
+        let isHeaderSelected = isFocusedColumn && engine.selection.entryIndex == nil
+        let isEditingHeader = isHeaderSelected && {
+            if case .edit = engine.mode { return true }
+            return false
+        }()
+
+        let marker = isFocusedColumn ? "▸ " : "  "
+        let prefixW = 4 // "▸ " (2) + stem (1) + " " (1)
+
+        if isEditingHeader {
+            let textW = max(1, width - prefixW)
+            let full = String(editChars)
+            let cursorDisplayOffset = DisplayWidth.width(of: String(editChars[0..<editCursor]))
+            // Horizontal scroll if header edit exceeds pane width
+            var visibleSlice = full
+            var relCursor = cursorDisplayOffset
+            if cursorDisplayOffset >= textW {
+                let skipTarget = cursorDisplayOffset - textW + 1
+                var skipped = 0
+                var startIdx = 0
+                while startIdx < editChars.count && skipped < skipTarget {
+                    skipped += DisplayWidth.charWidth(editChars[startIdx])
+                    startIdx += 1
+                }
+                visibleSlice = String(editChars[startIdx..<editChars.count])
+                relCursor = cursorDisplayOffset - skipped
+            }
+            let clipped = DisplayWidth.truncate(visibleSlice, maxWidth: textW, ellipsis: "")
+            let padded = DisplayWidth.padRight(clipped, to: textW)
+            let styled = "\(ANSI.bold)\(col.stem.ansiColor)\(marker)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.underline)\(padded)\(ANSI.reset)"
+            return (styled, min(width - 1, prefixW + relCursor))
+        }
+
+        let tagStr = col.triage.map { " \($0.rawValue)" } ?? ""
+        let tagW = DisplayWidth.width(of: tagStr)
+        let titleBudget = max(1, width - prefixW - tagW)
+        let rawTitle = col.title.isEmpty ? "untitled" : col.title
+        let title = DisplayWidth.truncate(rawTitle, maxWidth: titleBudget)
+        let titleW = DisplayWidth.width(of: title)
+        let padCount = max(0, width - prefixW - titleW - tagW)
+        let pad = String(repeating: " ", count: padCount)
+
+        if isHeaderSelected {
+            let plain = "\(marker)\(col.stem.rawValue) \(title)\(tagStr)\(pad)"
+            return ("\(ANSI.reverse)\(ANSI.bold)\(plain)\(ANSI.reset)", nil)
+        } else if isFocusedColumn {
+            let tagPart = col.triage.map { " \($0.ansiColor)\($0.rawValue)\(ANSI.reset)" } ?? ""
+            let styled = "\(ANSI.bold)▸\(ANSI.reset) \(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.bold)\(ANSI.underline)\(title)\(ANSI.reset)\(tagPart)\(pad)"
+            return (styled, nil)
+        } else {
+            let tagPart = col.triage.map { " \($0.ansiColor)\($0.rawValue)\(ANSI.reset)" } ?? ""
+            let styled = "  \(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.dim)\(title)\(ANSI.reset)\(tagPart)\(pad)"
+            return (styled, nil)
+        }
+    }
+
+    private func renderColumnLines(
+        colIndex: Int,
+        width: Int,
+        isFocusedColumn: Bool,
+        includeHeader: Bool
+    ) -> (lines: [StyledLine], selectedRange: Range<Int>?, cursorLocal: (line: Int, col: Int)?) {
+        let visRows = engine.visibleRows(for: colIndex)
+        var lines: [StyledLine] = []
+        var selectedRange: Range<Int>? = nil
+        var cursorLocal: (line: Int, col: Int)? = nil
+
+        let isEditMode: Bool = {
+            if case .edit = engine.mode { return true }
+            return false
+        }()
+
+        // Optional header row (used in narrow / zoomed single-column layout)
+        if includeHeader {
+            let hdrStart = lines.count
+            let isSelected = isFocusedColumn && engine.selection.entryIndex == nil
+            let hdr = renderWideColumnHeader(colIndex: colIndex, width: width, isFocusedColumn: isFocusedColumn)
+            lines.append(StyledLine(content: hdr.content, entryIndex: nil, isSelected: isSelected))
+            if isSelected {
+                selectedRange = hdrStart..<lines.count
+                if let cCol = hdr.cursorCol {
+                    cursorLocal = (hdrStart, cCol)
+                }
+            }
+        }
+
+        if visRows.count <= 1 {
+            let hint = DisplayWidth.padRight(
+                DisplayWidth.truncate("  press o to add item · a inbox", maxWidth: width),
+                to: width
+            )
+            lines.append(StyledLine(content: "\(ANSI.dim)\(hint)\(ANSI.reset)", entryIndex: -2, isSelected: false))
+            return (lines, selectedRange, cursorLocal)
+        }
+
+        for row in visRows.dropFirst() {
+            guard let eIdx = row.entryIndex, let bullet = row.item else { continue }
+            let isSelected = isFocusedColumn && engine.selection.entryIndex == eIdx
+            let isEditingRow = isSelected && isEditMode
+
+            let rowStart = lines.count
+            let cappedIndent = min(bullet.indent, max(0, (width - 14) / 2))
+            let markerPlain = isSelected ? (isEditingRow ? "▎" : "▸") : " "
+            // Layout: <marker 1><space 1><indent*2><stem 1><space 1><text...>
+            let prefixW = 2 + cappedIndent * 2 + 2
+            let textW = max(6, width - prefixW)
+
+            let foldBadgePlain = row.isFolded ? " ▸ \(row.hiddenDescendantCount)" : ""
+            let foldBadgeW = DisplayWidth.width(of: foldBadgePlain)
+
+            let chars = isEditingRow ? editChars : Array(bullet.text)
+            let wrapped = DisplayWidth.wrapChars(chars, maxWidth: textW)
+
+            if isEditingRow {
+                // Locate cursor across wrapped segments
+                var found = false
+                for (segIdx, seg) in wrapped.enumerated() {
+                    let isLast = (segIdx == wrapped.count - 1)
+                    if editCursor >= seg.startCharIndex && (editCursor < seg.endCharIndex || (isLast && editCursor <= seg.endCharIndex)) {
+                        let beforeCursor = String(chars[seg.startCharIndex..<editCursor])
+                        let cOff = DisplayWidth.width(of: beforeCursor)
+                        cursorLocal = (rowStart + segIdx, min(width - 1, prefixW + cOff))
+                        found = true
+                        break
+                    }
+                }
+                if !found, let lastSeg = wrapped.last {
+                    cursorLocal = (rowStart + wrapped.count - 1, min(width - 1, prefixW + lastSeg.width))
+                }
+            }
+
+            for (segIdx, seg) in wrapped.enumerated() {
+                let isFirst = (segIdx == 0)
+                let isLast = (segIdx == wrapped.count - 1)
+
+                var lineText = seg.text
+                var lineTextW = seg.width
+                var appendFold = false
+                if isLast && row.isFolded && !isEditingRow {
+                    if lineTextW + foldBadgeW <= textW {
+                        appendFold = true
+                    } else if textW > foldBadgeW + 2 {
+                        lineText = DisplayWidth.truncate(lineText, maxWidth: textW - foldBadgeW)
+                        lineTextW = DisplayWidth.width(of: lineText)
+                        appendFold = true
+                    }
+                }
+
+                let padCount = max(0, textW - lineTextW - (appendFold ? foldBadgeW : 0))
+                let pad = String(repeating: " ", count: padCount)
+
+                if isSelected && !isEditingRow {
+                    // Clean host-respecting reverse selection highlight
+                    let indentPlain = String(repeating: "│ ", count: cappedIndent)
+                    let stemPlain = isFirst ? (bullet.stem.map { "\($0.rawValue) " } ?? "· ") : "  "
+                    let leadPlain = isFirst ? "\(markerPlain) \(indentPlain)\(stemPlain)" : "  \(indentPlain)  "
+                    let foldPart = appendFold ? foldBadgePlain : ""
+                    let styled = "\(ANSI.reverse)\(leadPlain)\(lineText)\(foldPart)\(pad)\(ANSI.reset)"
+                    lines.append(StyledLine(content: styled, entryIndex: eIdx, isSelected: true))
+                } else {
+                    let indentStyled = String(repeating: "\(ANSI.dim)│ \(ANSI.reset)", count: cappedIndent)
+                    let stemStyled: String
+                    if isFirst {
+                        if let st = bullet.stem {
+                            stemStyled = "\(st.ansiColor)\(st.rawValue)\(ANSI.reset) "
+                        } else {
+                            stemStyled = "\(ANSI.dim)·\(ANSI.reset) "
+                        }
+                    } else {
+                        stemStyled = "  "
+                    }
+
+                    let leadStyled: String
+                    if isFirst {
+                        let mStyled = isEditingRow ? "\(ANSI.bold)\(ANSI.blue)\(markerPlain)\(ANSI.reset)" : " "
+                        leadStyled = "\(mStyled) \(indentStyled)\(stemStyled)"
+                    } else {
+                        leadStyled = "  \(indentStyled)  "
+                    }
+
+                    let bodyStyled: String
+                    if isEditingRow {
+                        bodyStyled = "\(ANSI.underline)\(lineText)\(ANSI.reset)"
+                    } else if bullet.stem == .done {
+                        bodyStyled = "\(ANSI.dim)\(lineText)\(ANSI.reset)"
+                    } else {
+                        bodyStyled = lineText
+                    }
+
+                    let foldStyled = appendFold ? "\(ANSI.dim)\(foldBadgePlain)\(ANSI.reset)" : ""
+                    lines.append(StyledLine(content: "\(leadStyled)\(bodyStyled)\(foldStyled)\(pad)", entryIndex: eIdx, isSelected: isSelected))
+                }
+            }
+
+            if isSelected {
+                selectedRange = rowStart..<lines.count
+            }
+        }
+
+        return (lines, selectedRange, cursorLocal)
+    }
+
+    private func adjustScrollTop(
+        colIndex: Int,
+        lines: [StyledLine],
+        selectedLineRange: Range<Int>?,
+        cursorLine: Int?,
+        viewportHeight: Int
+    ) -> Int {
+        var top = colScrollTop[colIndex] ?? 0
+        let maxTop = max(0, lines.count - viewportHeight)
+        top = max(0, min(top, maxTop))
+
+        if let cLine = cursorLine {
+            if cLine < top {
+                top = cLine
+            } else if cLine >= top + viewportHeight {
+                top = cLine - viewportHeight + 1
+            }
+        } else if let range = selectedLineRange {
+            if range.lowerBound < top {
+                top = range.lowerBound
+            } else if range.upperBound > top + viewportHeight {
+                top = max(0, range.upperBound - viewportHeight)
+            }
+        }
+
+        top = max(0, min(top, maxTop))
+        colScrollTop[colIndex] = top
+        return top
+    }
+
+    private func renderBottomBar() -> (content: String, cursorCol: Int?) {
+        switch engine.mode {
+        case .filter:
+            let prefix = "/ "
+            let prefixW = 2
+            let query = String(barChars)
+            let matchCount = engine.visibleColumnIndices().count
+            let rightHint = cols >= 44 ? "  \(matchCount) matched" : ""
+            let rightW = DisplayWidth.width(of: rightHint)
+            let budget = max(8, cols - prefixW - rightW)
+            let clipped = DisplayWidth.truncate(query, maxWidth: budget, ellipsis: "")
+            let cursorOffset = DisplayWidth.width(of: String(barChars[0..<barCursor]))
+            let gap = max(0, cols - prefixW - DisplayWidth.width(of: clipped) - rightW)
+            let content = "\(ANSI.bold)\(ANSI.yellow)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
+            return (content, min(cols - 1, prefixW + min(budget, cursorOffset)))
+
+        case .command:
+            let prefix = ": "
+            let prefixW = 2
+            let cmd = String(barChars)
+            let rightHint = cols >= 64 ? "  week [prev|next|YYYY-Www] · carry · reload · q" : (cols >= 44 ? "  week · carry · reload · q" : "")
+            let rightW = DisplayWidth.width(of: rightHint)
+            let budget = max(8, cols - prefixW - rightW)
+            let clipped = DisplayWidth.truncate(cmd, maxWidth: budget, ellipsis: "")
+            let cursorOffset = DisplayWidth.width(of: String(barChars[0..<barCursor]))
+            let gap = max(0, cols - prefixW - DisplayWidth.width(of: clipped) - rightW)
+            let content = "\(ANSI.bold)\(ANSI.yellow)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
+            return (content, min(cols - 1, prefixW + min(budget, cursorOffset)))
+
+        case .edit:
+            let hint = cols >= 70
+                ? "edit · enter commit+next · esc done · tab/s-tab indent"
+                : "edit · enter next · esc done · tab indent"
+            return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
+
+        case .nav:
+            if engine.pendingDeleteKey {
+                let msg = DisplayWidth.truncate("d_ press d again to delete · esc cancel", maxWidth: cols)
+                return ("\(ANSI.bold)\(ANSI.red)\(msg)\(ANSI.reset)", nil)
+            }
+            if let status = statusText {
+                let msg = DisplayWidth.truncate(status, maxWidth: cols)
+                return ("\(ANSI.yellow)\(msg)\(ANSI.reset)", nil)
+            }
+            if !engine.filterQuery.isEmpty {
+                let msg = DisplayWidth.truncate("filter: \(engine.filterQuery) (esc clear)", maxWidth: cols)
+                return ("\(ANSI.yellow)\(msg)\(ANSI.reset)", nil)
+            }
+            let hint = cols >= 96
+                ? "h/l col  j/k row  i edit  o new  a inbox  s stem  tab fold  dd del  u undo  z zoom  / filter  : cmd  q quit"
+                : "hjkl nav · i edit · o new · a inbox · s stem · / : · q"
+            return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
+        }
+    }
+}
+
+func runTUIMain(_ args: [String], startInCapture: Bool) -> Int32 {
+    let opts = parseCLIOptions(args)
+    if let err = opts.error {
+        fputs("thunk: \(err)\n", stderr)
+        return 1
+    }
+    let weekId = opts.weekId ?? WeekHelper.weekId()
+    let tui = ThunkTUI(weekId: weekId, startInCapture: startInCapture)
+    return tui.run()
+}
+
+// MARK: - TUI / CLI Self-Tests (Strictly In-Memory)
+
+func runTUISelfTests() -> [String] {
+    var failures: [String] = []
+    func check(_ cond: Bool, _ msg: String) {
+        if !cond { failures.append("FAIL [tui]: \(msg)") }
+    }
+
+    let sample = """
+    # 2026-W48
+
+    ## ◦ Inbox
+    - 14:15 ask dana about flaky ci on arm64 runner
+
+    ## ╵ Swarm Envelope →keep
+    - Host daemon owns keys and WAL
+      - ◦ Shared Linux microVM keeps 4–6 workers
+      - ┃ Verify OAuth CLI base-URL override
+    - • Banned free-form peer chat
+
+    ## ┃ Q1 Planning →team
+    - ┆ Confirm budget cutoff date
+    """
+    let doc = ThunkDocument.parse(sample, weekId: "2026-W48")
+
+    // 1. JSON output validity & structure
+    let jsonStr = formatCLIList(document: doc, filePath: "/tmp/2026-W48.md", foldedKeys: [], options: CLIOptions(json: true))
+    check(!jsonStr.contains("\u{1B}["), "ls --json must contain zero ANSI escapes")
+    if let data = jsonStr.data(using: .utf8),
+       let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let threads = parsed["threads"] as? [[String: Any]] {
+        check(parsed["week"] as? String == "2026-W48", "JSON week field matches")
+        check(threads.count == 3, "JSON contains 3 threads, got \(threads.count)")
+    } else {
+        check(false, "ls --json produced invalid JSON")
+    }
+
+    // 2. --state and --tag filters
+    let blockedPlain = formatCLIList(document: doc, filePath: "/tmp/2026-W48.md", foldedKeys: [], options: CLIOptions(plain: true, stateFilter: .blocked))
+    check(!blockedPlain.contains("\u{1B}["), "ls --plain must contain zero ANSI escapes")
+    check(blockedPlain.contains("Verify OAuth CLI"), "ls --state blocked includes blocked item")
+    check(blockedPlain.contains("Q1 Planning"), "ls --state blocked includes blocked thread")
+    check(!blockedPlain.contains("ask dana"), "ls --state blocked excludes non-blocked inbox")
+
+    let keepPlain = formatCLIList(document: doc, filePath: "/tmp/2026-W48.md", foldedKeys: [], options: CLIOptions(plain: true, tagFilter: .keep))
+    check(keepPlain.contains("Swarm Envelope"), "ls --tag keep includes →keep thread")
+    check(!keepPlain.contains("Q1 Planning"), "ls --tag keep excludes →team thread")
+
+    // 3. `thunk up` ANSI-16 discipline (ZERO 24-bit RGB escapes)
+    let upNarrow = formatCLIUp(document: doc, foldedKeys: [], cols: 54, useColor: true)
+    check(!upNarrow.contains("\u{1B}[38;2;"), "up must NEVER emit 24-bit foreground RGB escapes")
+    check(!upNarrow.contains("\u{1B}[48;2;"), "up must NEVER emit 24-bit background RGB escapes")
+    check(upNarrow.contains("thunk"), "up header contains lowercase thunk")
+    check(upNarrow.contains("2026-w48"), "up header uses lowercase week chrome")
+    check(upNarrow.contains(ANSI.blue), "up uses ANSI-16 blue for working stem")
+    check(upNarrow.contains(ANSI.yellow), "up uses ANSI-16 yellow for blocked stem")
+
+    // 4. UTF-8 display width & word wrapping
+    check(DisplayWidth.width(of: "◦ Swarm →keep") == 13, "Stem & arrow display width is 1 each")
+    let wrapped = DisplayWidth.wrap("alpha beta gamma delta epsilon", maxWidth: 12)
+    check(wrapped.count >= 3, "Word wrap splits long string into multiple lines")
+    check(wrapped.allSatisfy { $0.width <= 12 }, "Every wrapped segment respects maxWidth")
+
+    return failures
+}

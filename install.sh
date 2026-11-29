@@ -11,7 +11,7 @@ UID_NUM="$(id -u)"
 mkdir -p "$BIN_DIR" "$PLIST_DIR" "$HOME/notes/scratch"
 
 echo "compiling thunk..."
-swiftc -O -framework AppKit -framework Foundation "$REPO_DIR/thunk.swift" -o "$BIN"
+swiftc -O -framework AppKit -framework Foundation "$REPO_DIR/thunk.swift" "$REPO_DIR/tui.swift" -o "$BIN"
 
 echo "running self-tests..."
 "$BIN" --self-test
