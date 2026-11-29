@@ -508,7 +508,7 @@ struct ThunkDocument: Equatable {
         ThunkDocument(
             weekId: weekId,
             preambleLines: ["# \(weekId)", ""],
-            columns: [ThreadColumn(stem: .idle, title: "inbox", triage: nil, entries: [])],
+            columns: [ThreadColumn(stem: .idle, title: "Inbox", triage: nil, entries: [])],
             trailingNewline: true
         )
     }
@@ -596,7 +596,7 @@ struct ThunkDocument: Equatable {
                 columns.insert(inbox, at: 0)
             }
         } else {
-            columns.insert(ThreadColumn(stem: .idle, title: "inbox", triage: nil, entries: []), at: 0)
+            columns.insert(ThreadColumn(stem: .idle, title: "Inbox", triage: nil, entries: []), at: 0)
         }
 
         return ThunkDocument(
@@ -1425,7 +1425,7 @@ final class ThunkEngine {
         } else {
             // Deleting a column header
             if document.columns[selection.colIndex].isInbox || selection.colIndex == 0 {
-                statusMessage = "inbox cannot be deleted"
+                statusMessage = "Inbox cannot be deleted"
                 return false
             }
             let deletedTitle = document.columns[selection.colIndex].title
@@ -1485,7 +1485,7 @@ final class ThunkEngine {
                 if !isNew { pushUndo() }
                 // Prevent renaming inbox to something else accidentally? Allow if non-zero
                 if selection.colIndex == 0 && cleaned.lowercased() != "inbox" {
-                    statusMessage = "column 0 stays inbox"
+                    statusMessage = "Column 0 stays Inbox"
                     return false
                 }
                 document.columns[selection.colIndex].title = cleaned
@@ -2064,7 +2064,7 @@ final class ThunkBoardView: NSView {
             .font: Typography.railLabel,
             .foregroundColor: Palette.contentSec
         ]
-        let titleText = (col.title.isEmpty ? "untitled" : col.title) as NSString
+        let titleText = (col.isInbox ? "Inbox" : (col.title.isEmpty ? "Untitled" : col.title)) as NSString
         let maxTextW = max(40, rail.rect.height - 72)
 
         NSGraphicsContext.saveGraphicsState()
@@ -2145,7 +2145,7 @@ final class ThunkBoardView: NSView {
                 .foregroundColor: titleColor,
                 .kern: -0.3
             ]
-            let displayTitle = col.title.isEmpty ? "untitled" : col.title
+            let displayTitle = col.isInbox ? "Inbox" : (col.title.isEmpty ? "Untitled" : col.title)
             let titleSize = (displayTitle as NSString).size(withAttributes: titleAttrs)
             let titleRect = NSRect(
                 x: target.textRect.minX,
@@ -3031,9 +3031,9 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         let col = engine.document.columns[engine.selection.colIndex]
         let isHeader = (engine.selection.entryIndex == nil)
 
-        // Prevent editing "inbox" title (column 0 is locked to inbox)
+        // Prevent editing "Inbox" title (column 0 is locked to Inbox)
         if isHeader && engine.selection.colIndex == 0 {
-            flashStatus("inbox title is locked")
+            flashStatus("Inbox title is locked")
             return
         }
 
