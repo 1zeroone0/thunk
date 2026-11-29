@@ -2,7 +2,77 @@ import AppKit
 import Foundation
 import notify
 
-// MARK: - Studio Mineral Dusk Palette & Typography
+// MARK: - Studio Mineral 3-Phase Palette (Dusk · Day · Blue hour) & Typography
+
+enum Phase: String, CaseIterable {
+    case dusk     = "dusk"
+    case day      = "day"
+    case bluehour = "bluehour"
+
+    var label: String {
+        switch self {
+        case .dusk:     return "Dusk"
+        case .day:      return "Day"
+        case .bluehour: return "Blue hour"
+        }
+    }
+
+    var isDark: Bool {
+        self != .day
+    }
+
+    var next: Phase {
+        switch self {
+        case .dusk:     return .day
+        case .day:      return .bluehour
+        case .bluehour: return .dusk
+        }
+    }
+
+    static func parse(_ raw: String) -> Phase? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        switch s {
+        case "dusk", "dark", "brown":           return .dusk
+        case "day", "light", "paper":           return .day
+        case "bluehour", "blue":                return .bluehour
+        default:                                return nil
+        }
+    }
+}
+
+struct PhaseTokens {
+    let phase: Phase
+    let isDark: Bool
+    let canvas: NSColor
+    let surface: NSColor
+    let surfaceSubtle: NSColor
+    let surfaceRaised: NSColor
+    let wellBg: NSColor
+    let rowActive: NSColor
+    let hover: NSColor
+    let content: NSColor
+    let contentSec: NSColor
+    let meta: NSColor
+    let strokeSubtle: NSColor
+    let stroke: NSColor
+    let accent: NSColor
+    let danger: NSColor
+    let warning: NSColor
+    let success: NSColor
+    let info: NSColor
+    let ceramicSheen: NSColor
+    let studioGlow: NSColor
+    let shadowColor: NSColor
+    let wellShadow: NSColor
+    let accentWash: NSColor
+    let dangerWash: NSColor
+    let warningWash: NSColor
+    let successWash: NSColor
+    let infoWash: NSColor
+}
 
 enum Palette {
     static func hex(_ value: UInt32, alpha: CGFloat = 1.0) -> NSColor {
@@ -12,26 +82,81 @@ enum Palette {
         return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
     }
 
-    // Ceramic tonal stepping — ZERO 1px card borders, ZERO backdrop-filter, ZERO #000000/#ffffff
-    static let canvas        = hex(0x14100e)
-    static let surface       = hex(0x181310) // unfocused column
-    static let surfaceSubtle = hex(0x1d1714) // header / zoom sibling rail / filter & cmd bar
-    static let surfaceRaised = hex(0x231c18) // focused column
-    static let rowActive     = hex(0x2a221d) // active row subtle step
-    static let rowEditing    = hex(0x2f2620) // active editing well
-    static let hoverTint     = hex(0x251e1a)
+    // Calibrated W3C DTCG 2025.10 Studio Mineral tokens (from design/dist/tokens.css)
+    static let duskTokens = PhaseTokens(
+        phase: .dusk, isDark: true,
+        canvas: hex(0x14100e), surface: hex(0x181310), surfaceSubtle: hex(0x1d1714), surfaceRaised: hex(0x231c18),
+        wellBg: hex(0x110e0d), rowActive: hex(0x2b231e), hover: hex(0xede8df, alpha: 0.055),
+        content: hex(0xede8df), contentSec: hex(0xb9afa2), meta: hex(0x988d7f),
+        strokeSubtle: hex(0x2a221d), stroke: hex(0x392e27),
+        accent: hex(0xbe4a28), danger: hex(0xc44a2a), warning: hex(0xb87d1c), success: hex(0x55873e), info: hex(0x3e76a0),
+        ceramicSheen: hex(0xede8df, alpha: 0.065), studioGlow: hex(0xbe4a28, alpha: 0.14),
+        shadowColor: hex(0x0d0c0b, alpha: 0.34), wellShadow: hex(0x0d0c0b, alpha: 0.44),
+        accentWash: hex(0xbe4a28, alpha: 0.16), dangerWash: hex(0xc44a2a, alpha: 0.13),
+        warningWash: hex(0xb87d1c, alpha: 0.12), successWash: hex(0x55873e, alpha: 0.14), infoWash: hex(0x3e76a0, alpha: 0.14)
+    )
 
-    static let content       = hex(0xede8df)
-    static let contentSec    = hex(0xb9afa2)
-    static let meta          = hex(0x988d7f)
-    static let accent        = hex(0xd9623b) // 2pt left focus rail
+    static let dayTokens = PhaseTokens(
+        phase: .day, isDark: false,
+        canvas: hex(0xe9dcc7), surface: hex(0xf1e6d4), surfaceSubtle: hex(0xe2d3bc), surfaceRaised: hex(0xf7efe0),
+        wellBg: hex(0xd9c9b1), rowActive: hex(0xebe0cc), hover: hex(0x1e1a16, alpha: 0.055),
+        content: hex(0x1e1a16), contentSec: hex(0x50463c), meta: hex(0x63574a),
+        strokeSubtle: hex(0xd7c7ae), stroke: hex(0xc3b095),
+        accent: hex(0x965f0b), danger: hex(0x8f2812), warning: hex(0x915c0a), success: hex(0x36541c), info: hex(0x1f4d6e),
+        ceramicSheen: hex(0xf7efe0, alpha: 0.85), studioGlow: hex(0x965f0b, alpha: 0.11),
+        shadowColor: hex(0x1e1a16, alpha: 0.10), wellShadow: hex(0x1e1a16, alpha: 0.14),
+        accentWash: hex(0x965f0b, alpha: 0.14), dangerWash: hex(0x8f2812, alpha: 0.10),
+        warningWash: hex(0x915c0a, alpha: 0.11), successWash: hex(0x36541c, alpha: 0.11), infoWash: hex(0x1f4d6e, alpha: 0.11)
+    )
+
+    static let bluehourTokens = PhaseTokens(
+        phase: .bluehour, isDark: true,
+        canvas: hex(0x0a1216), surface: hex(0x0e171c), surfaceSubtle: hex(0x132027), surfaceRaised: hex(0x192a33),
+        wellBg: hex(0x0a1013), rowActive: hex(0x203540), hover: hex(0xe8eeec, alpha: 0.055),
+        content: hex(0xe8eeec), contentSec: hex(0xaac0c6), meta: hex(0x88a2aa),
+        strokeSubtle: hex(0x1d2f39), stroke: hex(0x29404d),
+        accent: hex(0x3f77a1), danger: hex(0xc44a2c), warning: hex(0xb37d1b), success: hex(0x4d804c), info: hex(0x417ca6),
+        ceramicSheen: hex(0xe8eeec, alpha: 0.065), studioGlow: hex(0x3f77a1, alpha: 0.15),
+        shadowColor: hex(0x090d0e, alpha: 0.36), wellShadow: hex(0x090d0e, alpha: 0.46),
+        accentWash: hex(0x3f77a1, alpha: 0.17), dangerWash: hex(0xc44a2c, alpha: 0.13),
+        warningWash: hex(0xb37d1b, alpha: 0.12), successWash: hex(0x4d804c, alpha: 0.14), infoWash: hex(0x417ca6, alpha: 0.14)
+    )
+
+    static var currentPhase: Phase = .dusk
+
+    static var active: PhaseTokens {
+        switch currentPhase {
+        case .dusk:     return duskTokens
+        case .day:      return dayTokens
+        case .bluehour: return bluehourTokens
+        }
+    }
+
+    static var canvas: NSColor        { active.canvas }
+    static var surface: NSColor       { active.surface }
+    static var surfaceSubtle: NSColor { active.surfaceSubtle }
+    static var surfaceRaised: NSColor { active.surfaceRaised }
+    static var wellBg: NSColor        { active.wellBg }
+    static var rowActive: NSColor     { active.rowActive }
+    static var rowEditing: NSColor    { active.wellBg }
+    static var hoverTint: NSColor     { active.hover }
+    static var content: NSColor       { active.content }
+    static var contentSec: NSColor    { active.contentSec }
+    static var meta: NSColor          { active.meta }
+    static var strokeSubtle: NSColor  { active.strokeSubtle }
+    static var stroke: NSColor        { active.stroke }
+    static var accent: NSColor        { active.accent }
+    static var ceramicSheen: NSColor  { active.ceramicSheen }
+    static var studioGlow: NSColor    { active.studioGlow }
+    static var shadowColor: NSColor   { active.shadowColor }
+    static var wellShadow: NSColor    { active.wellShadow }
 
     // Closed 5-state semantic stem colors
-    static let stemError     = hex(0xe46b47) // ┆
-    static let stemBlocked   = hex(0xe0a238) // ┃
-    static let stemWorking   = hex(0x63a3d8) // ╵
-    static let stemDone      = hex(0x64ad7e) // •
-    static let stemIdle      = hex(0x988d7f) // ◦
+    static var stemError: NSColor     { active.danger }
+    static var stemBlocked: NSColor   { active.warning }
+    static var stemWorking: NSColor   { active.info }
+    static var stemDone: NSColor      { active.success }
+    static var stemIdle: NSColor      { active.meta }
 }
 
 enum Typography {
@@ -44,20 +169,30 @@ enum Typography {
         return fallback
     }
 
+    static let brandWordmark = pickFont(
+        names: ["Instrument Sans Medium", "InstrumentSans-Medium", "Instrument Sans SemiBold", "Inter Medium"],
+        size: 17.5,
+        fallback: .systemFont(ofSize: 17.5, weight: .semibold)
+    )
     static let uiRegular = pickFont(
-        names: ["Instrument Sans", "InstrumentSans-Regular", "Inter", "Inter-Regular"],
-        size: 13.5,
-        fallback: .systemFont(ofSize: 13.5, weight: .regular)
+        names: ["Inter", "Inter-Regular", "Instrument Sans", "InstrumentSans-Regular"],
+        size: 13.8,
+        fallback: .systemFont(ofSize: 13.8, weight: .regular)
     )
     static let uiMedium = pickFont(
-        names: ["Instrument Sans Medium", "InstrumentSans-Medium", "Inter Medium", "Inter-Medium"],
-        size: 13.5,
-        fallback: .systemFont(ofSize: 13.5, weight: .medium)
+        names: ["Inter Medium", "Inter-Medium", "Instrument Sans Medium", "InstrumentSans-Medium"],
+        size: 13.8,
+        fallback: .systemFont(ofSize: 13.8, weight: .medium)
     )
     static let columnTitle = pickFont(
-        names: ["Instrument Sans SemiBold", "InstrumentSans-SemiBold", "Inter SemiBold", "Inter-SemiBold", "Instrument Sans Medium"],
-        size: 14.0,
-        fallback: .systemFont(ofSize: 14.0, weight: .semibold)
+        names: ["Instrument Sans SemiBold", "InstrumentSans-SemiBold", "Instrument Sans Medium", "Inter SemiBold"],
+        size: 16.5,
+        fallback: .systemFont(ofSize: 16.5, weight: .semibold)
+    )
+    static let monoTiny = pickFont(
+        names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
+        size: 10.8,
+        fallback: .monospacedSystemFont(ofSize: 10.8, weight: .regular)
     )
     static let monoSmall = pickFont(
         names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
@@ -71,14 +206,94 @@ enum Typography {
     )
     static let monoStem = pickFont(
         names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
-        size: 14.0,
-        fallback: .monospacedSystemFont(ofSize: 14.0, weight: .medium)
+        size: 13.5,
+        fallback: .monospacedSystemFont(ofSize: 13.5, weight: .medium)
     )
     static let railLabel = pickFont(
         names: ["Instrument Sans Medium", "InstrumentSans-Medium", "Inter Medium", "Inter-Medium"],
         size: 12.0,
         fallback: .systemFont(ofSize: 12.0, weight: .medium)
     )
+}
+
+// MARK: - Studio Mineral Vector Primitives (CoreGraphics)
+
+enum MineralDraw {
+    /// Draw the physical 5-state signal stem matching design/dist/grammar.css (.dg-stem / .dg-stem-mini)
+    static func drawStem(_ stem: Stem, centeredIn rect: NSRect, mini: Bool = false) {
+        let cx = rect.midX
+        let cy = rect.midY
+        switch stem {
+        case .error:
+            let w: CGFloat = mini ? 2.5 : 3.0
+            let h: CGFloat = mini ? 12.0 : 15.0
+            let top = cy - h / 2
+            let dashH: CGFloat = mini ? 3.0 : 4.0
+            let gap: CGFloat = mini ? 2.0 : 2.5
+            Palette.stemError.setFill()
+            var y = top
+            while y < top + h {
+                let segH = min(dashH, top + h - y)
+                let p = NSBezierPath(roundedRect: NSRect(x: cx - w / 2, y: y, width: w, height: segH), xRadius: 1.0, yRadius: 1.0)
+                p.fill()
+                y += dashH + gap
+            }
+        case .blocked:
+            let w: CGFloat = mini ? 2.5 : 3.0
+            let h: CGFloat = mini ? 12.0 : 15.0
+            Palette.stemBlocked.setFill()
+            let p = NSBezierPath(roundedRect: NSRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h), xRadius: 1.5, yRadius: 1.5)
+            p.fill()
+        case .working:
+            let w: CGFloat = mini ? 2.5 : 3.0
+            let h: CGFloat = mini ? 8.0 : 11.0
+            Palette.stemWorking.setFill()
+            let p = NSBezierPath(roundedRect: NSRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h), xRadius: w / 2, yRadius: w / 2)
+            p.fill()
+        case .done:
+            let d: CGFloat = mini ? 6.0 : 7.0
+            Palette.stemDone.setFill()
+            NSBezierPath(ovalIn: NSRect(x: cx - d / 2, y: cy - d / 2, width: d, height: d)).fill()
+        case .idle:
+            let d: CGFloat = mini ? 5.0 : 6.0
+            Palette.stemIdle.withAlphaComponent(0.74).setFill()
+            NSBezierPath(ovalIn: NSRect(x: cx - d / 2, y: cy - d / 2, width: d, height: d)).fill()
+        }
+    }
+
+    /// Subtle 1pt top-edge ceramic sheen highlight inside a rounded card/slab
+    static func drawTopSheen(in rect: NSRect, radius: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        let clip = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        clip.addClip()
+        Palette.ceramicSheen.setFill()
+        NSRect(x: rect.minX + radius * 0.35, y: rect.minY, width: max(0, rect.width - radius * 0.7), height: 1.0).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// Carved recessed ceramic well (--well-bg + subtle inset shadow + bottom sheen)
+    static func drawRecessedWell(in rect: NSRect, radius: CGFloat, focusRing: NSColor? = nil) {
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        Palette.wellBg.setFill()
+        path.fill()
+
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        // Top inner shadow lip
+        let topGrad = NSGradient(colors: [Palette.wellShadow, Palette.wellShadow.withAlphaComponent(0.0)])
+        topGrad?.draw(in: NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 4.0), angle: 90)
+        // Subtle bottom lip sheen
+        Palette.ceramicSheen.withAlphaComponent(Palette.active.isDark ? 0.04 : 0.55).setFill()
+        NSRect(x: rect.minX + 4, y: rect.maxY - 1.0, width: max(0, rect.width - 8), height: 1.0).fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        if let ring = focusRing {
+            ring.withAlphaComponent(0.65).setStroke()
+            let strokePath = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: max(1, radius - 0.75), yRadius: max(1, radius - 0.75))
+            strokePath.lineWidth = 1.25
+            strokePath.stroke()
+        }
+    }
 }
 
 // MARK: - Domain Model (Shared Backing File Contract)
@@ -136,7 +351,11 @@ enum TriageTag: String, CaseIterable, Equatable {
     }
 
     var pillBackground: NSColor {
-        color.withAlphaComponent(0.14)
+        switch self {
+        case .team: return Palette.active.infoWash
+        case .keep: return Palette.active.successWash
+        case .drop: return Palette.active.dangerWash
+        }
     }
 }
 
@@ -486,8 +705,14 @@ enum WeekHelper {
 // MARK: - Fold Persistence & File Store
 
 final class FoldStore {
+    private struct PersistedState: Codable {
+        var phase: String?
+        var folds: [String: [String]]
+    }
+
     private let stateURL: URL
     private var cache: [String: Set<String>] = [:]
+    private(set) var phase: Phase = .dusk
 
     init() {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -504,21 +729,38 @@ final class FoldStore {
         save()
     }
 
+    func setPhase(_ newPhase: Phase) {
+        phase = newPhase
+        save()
+    }
+
     private func load() {
-        guard let data = try? Data(contentsOf: stateURL),
-              let dict = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+        guard let data = try? Data(contentsOf: stateURL) else { return }
+        if let wrapped = try? JSONDecoder().decode(PersistedState.self, from: data) {
+            if let p = wrapped.phase, let parsed = Phase.parse(p) {
+                phase = parsed
+            }
+            for (k, v) in wrapped.folds {
+                cache[k] = Set(v)
+            }
             return
         }
-        for (k, v) in dict {
-            cache[k] = Set(v)
+        // Backward compatibility with flat { weekId: [keys] } format
+        if let dict = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            for (k, v) in dict {
+                cache[k] = Set(v)
+            }
         }
     }
 
     private func save() {
         let dir = stateURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let serializable = cache.mapValues { Array($0).sorted() }
-        guard let data = try? JSONEncoder().encode(serializable) else { return }
+        let payload = PersistedState(
+            phase: phase.rawValue,
+            folds: cache.mapValues { Array($0).sorted() }
+        )
+        guard let data = try? JSONEncoder().encode(payload) else { return }
         let tmp = dir.appendingPathComponent(".thunk-state-\(UUID().uuidString).tmp")
         do {
             try data.write(to: tmp, options: [])
@@ -1169,7 +1411,7 @@ final class ThunkEngine {
             pushUndo()
             document.columns[selection.colIndex].entries.removeSubrange(range)
             let shortTitle = deletedTitle.count > 24 ? String(deletedTitle.prefix(24)) + "…" : deletedTitle
-            statusMessage = "deleted '\(shortTitle)' — u / ⌘z undo"
+            statusMessage = "Deleted '\(shortTitle)' — u / ⌘Z to undo"
             // Select nearest visible item
             let rows = visibleRows(for: selection.colIndex)
             if let nextItem = rows.first(where: { ($0.entryIndex ?? -1) >= eIdx })?.entryIndex {
@@ -1190,7 +1432,7 @@ final class ThunkEngine {
             pushUndo()
             document.columns.remove(at: selection.colIndex)
             let shortTitle = deletedTitle.count > 24 ? String(deletedTitle.prefix(24)) + "…" : deletedTitle
-            statusMessage = "deleted '\(shortTitle)' — u / ⌘z undo"
+            statusMessage = "Deleted '\(shortTitle)' — u / ⌘Z to undo"
             selection.colIndex = max(0, min(selection.colIndex, document.columns.count - 1))
             selection.entryIndex = nil
             clampSelection()
@@ -1484,17 +1726,17 @@ final class ThunkBoardView: NSView {
     private var columnRects: [(colIndex: Int, rect: NSRect, isFocused: Bool)] = []
     private var lastViewportSize: NSSize = .zero
 
-    // Layout constants
-    private let outerPad: CGFloat = 14
-    private let colGap: CGFloat = 12
-    private let defaultColWidth: CGFloat = 340
-    private let railWidth: CGFloat = 32
-    private let railGap: CGFloat = 6
-    private let colPadX: CGFloat = 14
-    private let colPadY: CGFloat = 12
-    private let headerHeight: CGFloat = 34
-    private let rowPadY: CGFloat = 5
-    private let indentStep: CGFloat = 16
+    // Layout constants (Studio Mineral ceramic spacing)
+    private let outerPad: CGFloat = 18
+    private let colGap: CGFloat = 14
+    private let defaultColWidth: CGFloat = 348
+    private let railWidth: CGFloat = 38
+    private let railGap: CGFloat = 8
+    private let colPadX: CGFloat = 16
+    private let colPadY: CGFloat = 16
+    private let headerHeight: CGFloat = 40
+    private let rowPadY: CGFloat = 7
+    private let indentStep: CGFloat = 18
 
     func recomputeLayout(viewportSize: NSSize) {
         lastViewportSize = viewportSize
@@ -1610,11 +1852,11 @@ final class ThunkBoardView: NSView {
         var y = origin.y + colPadY
 
         // Header row
-        let headerRect = NSRect(x: origin.x + 6, y: y, width: width - 12, height: headerHeight)
-        let headerStemRect = NSRect(x: headerRect.minX + 8, y: headerRect.minY, width: 20, height: headerHeight)
-        let headerTextRect = NSRect(x: headerStemRect.maxX + 2, y: headerRect.minY + 7, width: headerRect.width - 36, height: 22)
+        let headerRect = NSRect(x: origin.x + 8, y: y, width: width - 16, height: headerHeight)
+        let headerStemRect = NSRect(x: headerRect.minX + 10, y: headerRect.minY, width: 16, height: headerHeight)
+        let headerTextRect = NSRect(x: headerStemRect.maxX + 8, y: headerRect.minY + 9, width: headerRect.width - 42, height: 22)
         rowTargets.append(RowHitTarget(rect: headerRect, stemRect: headerStemRect, textRect: headerTextRect, colIndex: colIdx, entryIndex: nil, isHeader: true))
-        y += headerHeight + 8
+        y += headerHeight + 12
 
         let editingNow: Bool = {
             if case .edit = engine.mode { return true }
@@ -1626,8 +1868,8 @@ final class ThunkBoardView: NSView {
             guard let item = row.item, let eIdx = row.entryIndex else { continue }
             let indentPx = CGFloat(item.indent) * indentStep
             let stemX = origin.x + colPadX + indentPx
-            let textX = stemX + 18
-            let rightReserve: CGFloat = row.isFolded ? 44 : 12
+            let textX = stemX + 20
+            let rightReserve: CGFloat = row.isFolded ? 50 : 14
             let textW = max(80, origin.x + width - textX - rightReserve)
 
             let isThisEditing = editingNow && engine.selection.colIndex == colIdx && engine.selection.entryIndex == eIdx
@@ -1639,13 +1881,13 @@ final class ThunkBoardView: NSView {
             }
 
             let textH = measureWrappedHeight(text: measureText, font: Typography.uiRegular, width: textW)
-            let rowH = max(26, ceil(textH) + rowPadY * 2)
-            let rowRect = NSRect(x: origin.x + 6, y: y, width: width - 12, height: rowH)
-            let stemRect = NSRect(x: stemX - 2, y: y, width: 20, height: rowH)
-            let textRect = NSRect(x: textX, y: y + rowPadY, width: textW, height: max(18, ceil(textH) + 2))
+            let rowH = max(32, ceil(textH) + rowPadY * 2)
+            let rowRect = NSRect(x: origin.x + 8, y: y, width: width - 16, height: rowH)
+            let stemRect = NSRect(x: stemX - 1, y: y, width: 18, height: rowH)
+            let textRect = NSRect(x: textX, y: y + rowPadY, width: textW, height: max(19, ceil(textH) + 2))
 
             rowTargets.append(RowHitTarget(rect: rowRect, stemRect: stemRect, textRect: textRect, colIndex: colIdx, entryIndex: eIdx, isHeader: false))
-            y += rowH + 2
+            y += rowH + 3
         }
 
         y += colPadY
@@ -1654,7 +1896,7 @@ final class ThunkBoardView: NSView {
 
     private func measureWrappedHeight(text: String, font: NSFont, width: CGFloat) -> CGFloat {
         let para = NSMutableParagraphStyle()
-        para.lineHeightMultiple = 1.22
+        para.lineHeightMultiple = 1.32
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: para]
         let rect = (text as NSString).boundingRect(
             with: NSSize(width: width, height: 10_000),
@@ -1663,7 +1905,7 @@ final class ThunkBoardView: NSView {
         )
         // Account for trailing newline in editor
         let extraLine: CGFloat = text.hasSuffix("\n") ? (font.ascender - font.descender + 4) : 0
-        return max(18, rect.height + extraLine)
+        return max(19, rect.height + extraLine)
     }
 
     func targetRectForSelection(_ sel: Selection) -> RowHitTarget? {
@@ -1677,7 +1919,7 @@ final class ThunkBoardView: NSView {
         scrollToVisible(padded)
     }
 
-    // MARK: Drawing (Studio Mineral Dusk Ceramic Tonal Stepping)
+    // MARK: Drawing (Studio Mineral Ceramic GUI)
 
     override func draw(_ dirtyRect: NSRect) {
         Palette.canvas.setFill()
@@ -1693,7 +1935,7 @@ final class ThunkBoardView: NSView {
                 .foregroundColor: Palette.meta
             ]
             let size = (msg as NSString).size(withAttributes: attrs)
-            let pt = NSPoint(x: (bounds.width - size.width) / 2, y: 64)
+            let pt = NSPoint(x: (bounds.width - size.width) / 2, y: 72)
             (msg as NSString).draw(at: pt, withAttributes: attrs)
             return
         }
@@ -1703,20 +1945,48 @@ final class ThunkBoardView: NSView {
             drawSiblingRail(rail, engine: engine)
         }
 
-        // Draw columns (tonal stepping, zero borders!)
+        // Draw ceramic thread slabs (18pt radius, tonal stepping, soft elevation, top sheen — zero box borders!)
         for colInfo in columnRects {
+            let slabRadius: CGFloat = 18
+            let path = NSBezierPath(roundedRect: colInfo.rect, xRadius: slabRadius, yRadius: slabRadius)
+
+            NSGraphicsContext.saveGraphicsState()
+            let shadow = NSShadow()
+            shadow.shadowColor = Palette.shadowColor.withAlphaComponent(colInfo.isFocused ? (Palette.active.isDark ? 0.36 : 0.13) : (Palette.active.isDark ? 0.22 : 0.075))
+            shadow.shadowBlurRadius = colInfo.isFocused ? 18 : 10
+            shadow.shadowOffset = NSSize(width: 0, height: colInfo.isFocused ? -6 : -3)
+            shadow.set()
             let bg = colInfo.isFocused ? Palette.surfaceRaised : Palette.surface
-            let path = NSBezierPath(roundedRect: colInfo.rect, xRadius: 8, yRadius: 8)
             bg.setFill()
             path.fill()
+            NSGraphicsContext.restoreGraphicsState()
 
-            // Crisp 2pt terracotta accent rail on focused column
-            if colInfo.isFocused {
+            // Warm top-left studio glow on focused ceramic slab (true radial CGGradient, zero edge seam)
+            if colInfo.isFocused, let cg = NSGraphicsContext.current?.cgContext {
                 NSGraphicsContext.saveGraphicsState()
                 path.addClip()
-                Palette.accent.setFill()
-                NSRect(x: colInfo.rect.minX, y: colInfo.rect.minY, width: 2.0, height: colInfo.rect.height).fill()
+                let colors = [Palette.studioGlow.cgColor, Palette.studioGlow.withAlphaComponent(0.0).cgColor] as CFArray
+                let locations: [CGFloat] = [0.0, 1.0]
+                if let radGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
+                    let center = CGPoint(x: colInfo.rect.minX + 72, y: colInfo.rect.minY + 28)
+                    cg.drawRadialGradient(radGrad, startCenter: center, startRadius: 0, endCenter: center, endRadius: 210, options: [])
+                }
                 NSGraphicsContext.restoreGraphicsState()
+            }
+
+            // Hairline top ceramic sheen
+            MineralDraw.drawTopSheen(in: colInfo.rect, radius: slabRadius)
+
+            // Subtle header-to-outline hairline gradient rule
+            let ruleY = colInfo.rect.minY + colPadY + headerHeight + 5
+            let ruleRect = NSRect(x: colInfo.rect.minX + 16, y: ruleY, width: max(0, colInfo.rect.width - 32), height: 1.0)
+            if let ruleGrad = NSGradient(colorsAndLocations:
+                (Palette.strokeSubtle.withAlphaComponent(0.0), 0.0),
+                (Palette.strokeSubtle.withAlphaComponent(0.85), 0.15),
+                (Palette.strokeSubtle.withAlphaComponent(0.85), 0.85),
+                (Palette.strokeSubtle.withAlphaComponent(0.0), 1.0)
+            ) {
+                ruleGrad.draw(in: ruleRect, angle: 0)
             }
         }
 
@@ -1731,11 +2001,18 @@ final class ThunkBoardView: NSView {
             let isSelected = isFocusedCol && (target.entryIndex == engine.selection.entryIndex)
             let isEditingThis = isSelected && editingNow
 
-            if isSelected {
-                let rowBg = isEditingThis ? Palette.rowEditing : Palette.rowActive
-                let rowPath = NSBezierPath(roundedRect: target.rect, xRadius: 5, yRadius: 5)
-                rowBg.setFill()
+            if isEditingThis {
+                let wellRect = target.rect.insetBy(dx: 0, dy: 0.5)
+                MineralDraw.drawRecessedWell(in: wellRect, radius: 11, focusRing: Palette.accent)
+            } else if isSelected {
+                let rowPath = NSBezierPath(roundedRect: target.rect, xRadius: 11, yRadius: 11)
+                Palette.rowActive.setFill()
                 rowPath.fill()
+                // Crisp subtle left selection pip
+                let pipH: CGFloat = min(16, target.rect.height - 10)
+                let pipRect = NSRect(x: target.rect.minX + 3, y: target.rect.midY - pipH / 2, width: 2.5, height: pipH)
+                Palette.accent.setFill()
+                NSBezierPath(roundedRect: pipRect, xRadius: 1.25, yRadius: 1.25).fill()
             }
 
             let col = engine.document.columns[target.colIndex]
@@ -1762,41 +2039,33 @@ final class ThunkBoardView: NSView {
     private func drawSiblingRail(_ rail: RailHitTarget, engine: ThunkEngine) {
         guard rail.colIndex < engine.document.columns.count else { return }
         let col = engine.document.columns[rail.colIndex]
-        let path = NSBezierPath(roundedRect: rail.rect, xRadius: 6, yRadius: 6)
+        let railRadius: CGFloat = 14
+        let path = NSBezierPath(roundedRect: rail.rect, xRadius: railRadius, yRadius: railRadius)
         Palette.surfaceSubtle.setFill()
         path.fill()
+        MineralDraw.drawTopSheen(in: rail.rect, radius: railRadius)
 
         if isPortraitLayout {
-            // Compact horizontal strip
-            let stemAttrs: [NSAttributedString.Key: Any] = [
-                .font: Typography.monoStem,
-                .foregroundColor: col.stem.color
-            ]
-            (col.stem.rawValue as NSString).draw(at: NSPoint(x: rail.rect.minX + 10, y: rail.rect.minY + 5), withAttributes: stemAttrs)
+            MineralDraw.drawStem(col.stem, centeredIn: NSRect(x: rail.rect.minX + 10, y: rail.rect.midY - 8, width: 14, height: 16), mini: true)
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: Typography.railLabel,
-                .foregroundColor: Palette.meta
+                .foregroundColor: Palette.contentSec
             ]
-            (col.title as NSString).draw(at: NSPoint(x: rail.rect.minX + 28, y: rail.rect.minY + 6), withAttributes: titleAttrs)
+            let sz = (col.title as NSString).size(withAttributes: titleAttrs)
+            (col.title as NSString).draw(at: NSPoint(x: rail.rect.minX + 30, y: floor(rail.rect.midY - sz.height / 2)), withAttributes: titleAttrs)
             return
         }
 
-        // Stem glyph centered at top
-        let stemAttrs: [NSAttributedString.Key: Any] = [
-            .font: Typography.monoStem,
-            .foregroundColor: col.stem.color
-        ]
-        let stemStr = col.stem.rawValue as NSString
-        let stemSize = stemStr.size(withAttributes: stemAttrs)
-        stemStr.draw(at: NSPoint(x: rail.rect.midX - stemSize.width / 2, y: rail.rect.minY + 12), withAttributes: stemAttrs)
+        // Vector stem centered at top
+        MineralDraw.drawStem(col.stem, centeredIn: NSRect(x: rail.rect.midX - 7, y: rail.rect.minY + 14, width: 14, height: 16), mini: true)
 
-        // Rotated column title (vertical rail)
+        // Rotated column title (vertical ceramic rail)
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: Typography.railLabel,
-            .foregroundColor: Palette.meta
+            .foregroundColor: Palette.contentSec
         ]
         let titleText = (col.title.isEmpty ? "untitled" : col.title) as NSString
-        let maxTextW = max(40, rail.rect.height - 64)
+        let maxTextW = max(40, rail.rect.height - 72)
 
         NSGraphicsContext.saveGraphicsState()
         let xform = NSAffineTransform()
@@ -1815,59 +2084,75 @@ final class ThunkBoardView: NSView {
         if itemCount > 0 {
             let countStr = "\(itemCount)" as NSString
             let countAttrs: [NSAttributedString.Key: Any] = [
-                .font: Typography.monoSmall,
-                .foregroundColor: Palette.meta.withAlphaComponent(0.75)
+                .font: Typography.monoTiny,
+                .foregroundColor: Palette.meta
             ]
             let sz = countStr.size(withAttributes: countAttrs)
-            countStr.draw(at: NSPoint(x: rail.rect.midX - sz.width / 2, y: rail.rect.maxY - sz.height - 10), withAttributes: countAttrs)
+            countStr.draw(at: NSPoint(x: rail.rect.midX - sz.width / 2, y: rail.rect.maxY - sz.height - 12), withAttributes: countAttrs)
         }
     }
 
     private func drawColumnHeader(col: ThreadColumn, target: RowHitTarget, isFocusedCol: Bool, isEditing: Bool) {
-        // Stem glyph
-        let stemAttrs: [NSAttributedString.Key: Any] = [
-            .font: Typography.monoStem,
-            .foregroundColor: col.stem.color
-        ]
-        (col.stem.rawValue as NSString).draw(at: NSPoint(x: target.stemRect.minX, y: target.rect.minY + 8), withAttributes: stemAttrs)
+        // Drawn vector physical stem
+        MineralDraw.drawStem(col.stem, centeredIn: NSRect(x: target.stemRect.minX, y: target.rect.midY - 9, width: 14, height: 18), mini: false)
 
-        // Optional triage pill on right
-        var tagWidth: CGFloat = 0
+        // Right side: optional triage capsule + subtle tabular item count
+        var rightEdge = target.rect.maxX - 10
         if let tag = col.triage {
             let tagAttrs: [NSAttributedString.Key: Any] = [
-                .font: Typography.monoSmall,
+                .font: Typography.monoTiny,
                 .foregroundColor: tag.color
             ]
             let tagStr = tag.rawValue as NSString
             let sz = tagStr.size(withAttributes: tagAttrs)
-            let pillW = sz.width + 12
-            let pillH = sz.height + 4
+            let pillW = sz.width + 14
+            let pillH = sz.height + 6
             let pillRect = NSRect(
-                x: target.rect.maxX - pillW - 8,
-                y: target.rect.midY - pillH / 2,
+                x: rightEdge - pillW,
+                y: floor(target.rect.midY - pillH / 2),
                 width: pillW,
                 height: pillH
             )
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2)
             tag.pillBackground.setFill()
             pillPath.fill()
-            tagStr.draw(at: NSPoint(x: pillRect.minX + 6, y: pillRect.minY + 2), withAttributes: tagAttrs)
-            tagWidth = pillW + 12
+            tagStr.draw(at: NSPoint(x: pillRect.minX + 7, y: pillRect.minY + floor((pillH - sz.height) / 2)), withAttributes: tagAttrs)
+            rightEdge = pillRect.minX - 8
+        } else {
+            let itemCount = col.entries.reduce(0) { $0 + ($1.item != nil ? 1 : 0) }
+            if itemCount > 0 {
+                let countStr = "\(itemCount)" as NSString
+                let countAttrs: [NSAttributedString.Key: Any] = [
+                    .font: Typography.monoTiny,
+                    .foregroundColor: Palette.meta
+                ]
+                let sz = countStr.size(withAttributes: countAttrs)
+                let chipW = max(20, sz.width + 10)
+                let chipH: CGFloat = 18
+                let chipRect = NSRect(x: rightEdge - chipW, y: floor(target.rect.midY - chipH / 2), width: chipW, height: chipH)
+                let chipPath = NSBezierPath(roundedRect: chipRect, xRadius: chipH / 2, yRadius: chipH / 2)
+                Palette.wellBg.setFill()
+                chipPath.fill()
+                countStr.draw(at: NSPoint(x: chipRect.midX - sz.width / 2, y: chipRect.minY + floor((chipH - sz.height) / 2)), withAttributes: countAttrs)
+                rightEdge = chipRect.minX - 8
+            }
         }
 
         if !isEditing {
             let titleColor = isFocusedCol ? Palette.content : Palette.contentSec
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: Typography.columnTitle,
-                .foregroundColor: titleColor
+                .foregroundColor: titleColor,
+                .kern: -0.3
             ]
+            let displayTitle = col.title.isEmpty ? "untitled" : col.title
+            let titleSize = (displayTitle as NSString).size(withAttributes: titleAttrs)
             let titleRect = NSRect(
                 x: target.textRect.minX,
-                y: target.rect.minY + 8,
-                width: max(40, target.rect.maxX - target.textRect.minX - tagWidth - 8),
-                height: 20
+                y: floor(target.rect.midY - titleSize.height / 2),
+                width: max(40, rightEdge - target.textRect.minX),
+                height: titleSize.height + 2
             )
-            let displayTitle = col.title.isEmpty ? "untitled" : col.title
             (displayTitle as NSString).draw(
                 with: titleRect,
                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
@@ -1885,37 +2170,37 @@ final class ThunkBoardView: NSView {
         hiddenCount: Int,
         hasChildren: Bool
     ) {
-        // Stem / bullet glyph (or fold chevron indicator)
-        let glyph: String
-        let glyphColor: NSColor
-        if let stem = bullet.stem {
-            glyph = stem.rawValue
-            glyphColor = stem.color
-        } else if hasChildren {
-            glyph = isFolded ? "▸" : "▾"
-            glyphColor = Palette.meta
-        } else {
-            glyph = "·"
-            glyphColor = Palette.meta.withAlphaComponent(0.75)
-        }
+        let firstLineMidY = target.rect.minY + rowPadY + 9
+        let stemBox = NSRect(x: target.stemRect.minX, y: firstLineMidY - 8, width: 16, height: 16)
 
-        let glyphAttrs: [NSAttributedString.Key: Any] = [
-            .font: Typography.monoStem,
-            .foregroundColor: glyphColor
-        ]
-        (glyph as NSString).draw(at: NSPoint(x: target.stemRect.minX + 2, y: target.rect.minY + rowPadY - 1), withAttributes: glyphAttrs)
+        if let stem = bullet.stem {
+            MineralDraw.drawStem(stem, centeredIn: stemBox, mini: true)
+        } else if hasChildren {
+            let glyph = isFolded ? "▸" : "▾"
+            let glyphAttrs: [NSAttributedString.Key: Any] = [
+                .font: Typography.monoSmall,
+                .foregroundColor: Palette.meta
+            ]
+            let sz = (glyph as NSString).size(withAttributes: glyphAttrs)
+            (glyph as NSString).draw(at: NSPoint(x: stemBox.midX - sz.width / 2, y: stemBox.midY - sz.height / 2 - 0.5), withAttributes: glyphAttrs)
+        } else {
+            // Subtle ceramic idle dot
+            let d: CGFloat = 4.5
+            Palette.meta.withAlphaComponent(0.55).setFill()
+            NSBezierPath(ovalIn: NSRect(x: stemBox.midX - d / 2, y: stemBox.midY - d / 2, width: d, height: d)).fill()
+        }
 
         // Subtle vertical hierarchy guide for indented items
         if bullet.indent > 0 {
-            let guideX = target.stemRect.minX - indentStep + 7
-            Palette.meta.withAlphaComponent(0.14).setFill()
+            let guideX = target.stemRect.minX - indentStep + 7.5
+            Palette.strokeSubtle.withAlphaComponent(0.75).setFill()
             NSRect(x: guideX, y: target.rect.minY, width: 1, height: target.rect.height).fill()
         }
 
         // Item text (hidden while inline NSTextView overlay covers it)
         if !isEditing {
             let para = NSMutableParagraphStyle()
-            para.lineHeightMultiple = 1.22
+            para.lineHeightMultiple = 1.32
             let textColor: NSColor
             if bullet.stem == .done {
                 textColor = Palette.meta
@@ -1929,7 +2214,7 @@ final class ThunkBoardView: NSView {
             ]
             if bullet.stem == .done {
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                attrs[.strikethroughColor] = Palette.meta.withAlphaComponent(0.5)
+                attrs[.strikethroughColor] = Palette.meta.withAlphaComponent(0.55)
             }
             (bullet.text as NSString).draw(
                 with: target.textRect,
@@ -1938,24 +2223,26 @@ final class ThunkBoardView: NSView {
             )
         }
 
-        // Folded child count badge: "▸ N"
+        // Folded child count capsule: "▸ N" inside recessed well
         if isFolded && hiddenCount > 0 {
             let badgeText = "▸ \(hiddenCount)" as NSString
             let badgeAttrs: [NSAttributedString.Key: Any] = [
-                .font: Typography.monoSmall,
-                .foregroundColor: Palette.meta
+                .font: Typography.monoTiny,
+                .foregroundColor: Palette.contentSec
             ]
             let sz = badgeText.size(withAttributes: badgeAttrs)
+            let pillH: CGFloat = 18
+            let pillW = sz.width + 12
             let pillRect = NSRect(
-                x: target.rect.maxX - sz.width - 14,
-                y: target.rect.minY + rowPadY,
-                width: sz.width + 10,
-                height: sz.height + 2
+                x: target.rect.maxX - pillW - 8,
+                y: floor(firstLineMidY - pillH / 2),
+                width: pillW,
+                height: pillH
             )
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4)
-            Palette.surfaceSubtle.setFill()
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2)
+            Palette.wellBg.setFill()
             pillPath.fill()
-            badgeText.draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1), withAttributes: badgeAttrs)
+            badgeText.draw(at: NSPoint(x: pillRect.minX + 6, y: pillRect.minY + floor((pillH - sz.height) / 2)), withAttributes: badgeAttrs)
         }
     }
 
@@ -2011,29 +2298,56 @@ final class ThunkTopBarView: NSView {
     override var isFlipped: Bool { true }
     weak var controller: ThunkAppController?
 
+    private var phaseChipRect: NSRect = .zero
+    private var paletteChipRect: NSRect = .zero
+
     override func draw(_ dirtyRect: NSRect) {
-        Palette.surfaceSubtle.setFill()
+        Palette.canvas.setFill()
         dirtyRect.fill()
 
         guard let controller else { return }
         let engine = controller.engine
 
-        // Left: lowercase chrome — "thunk · 2026-w48 · N threads"
+        let midY = bounds.height / 2
+
+        // Brand mark: recessed ceramic well dot (.dg-brand-mark)
+        let markSize: CGFloat = 24
+        let markRect = NSRect(x: 18, y: floor(midY - markSize / 2), width: markSize, height: markSize)
+        MineralDraw.drawRecessedWell(in: markRect, radius: markSize / 2)
+        let dotSize: CGFloat = 9
+        Palette.accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: markRect.midX - dotSize / 2, y: markRect.midY - dotSize / 2, width: dotSize, height: dotSize)).fill()
+
+        // Wordmark: "Thunk" in Instrument Sans display (GUI capitalization)
+        let brandAttrs: [NSAttributedString.Key: Any] = [
+            .font: Typography.brandWordmark,
+            .foregroundColor: Palette.content,
+            .kern: -0.35
+        ]
+        let brandStr = "Thunk" as NSString
+        let brandSize = brandStr.size(withAttributes: brandAttrs)
+        let brandX = markRect.maxX + 10
+        brandStr.draw(at: NSPoint(x: brandX, y: floor(midY - brandSize.height / 2) - 0.5), withAttributes: brandAttrs)
+
+        // Recessed week + thread count pill
         let threadCount = engine.document.columns.count
-        let weekLower = engine.document.weekId.lowercased()
-        let leftText = bounds.width < 560
-            ? "thunk · \(weekLower) · \(threadCount)t"
-            : "thunk · \(weekLower) · \(threadCount) \(threadCount == 1 ? "thread" : "threads")"
-        let leftAttrs: [NSAttributedString.Key: Any] = [
-            .font: Typography.monoMedium,
+        let weekDisplay = engine.document.weekId.uppercased()
+        let metaText = bounds.width < 560
+            ? "\(weekDisplay) · \(threadCount)t"
+            : "\(weekDisplay) · \(threadCount) \(threadCount == 1 ? "thread" : "threads")"
+        let metaAttrs: [NSAttributedString.Key: Any] = [
+            .font: Typography.monoSmall,
             .foregroundColor: Palette.contentSec
         ]
-        let leftStr = leftText as NSString
-        let leftSize = leftStr.size(withAttributes: leftAttrs)
-        let leftY = floor((bounds.height - leftSize.height) / 2)
-        leftStr.draw(at: NSPoint(x: 16, y: leftY), withAttributes: leftAttrs)
+        let metaStr = metaText as NSString
+        let metaSize = metaStr.size(withAttributes: metaAttrs)
+        let metaPillH: CGFloat = 24
+        let metaPillW = metaSize.width + 18
+        let metaPillRect = NSRect(x: brandX + brandSize.width + 12, y: floor(midY - metaPillH / 2), width: metaPillW, height: metaPillH)
+        MineralDraw.drawRecessedWell(in: metaPillRect, radius: metaPillH / 2)
+        metaStr.draw(at: NSPoint(x: metaPillRect.minX + 9, y: metaPillRect.minY + floor((metaPillH - metaSize.height) / 2)), withAttributes: metaAttrs)
 
-        // Right: mode pill + responsive concise hint (never overlaps left badges)
+        // Right controls: Mode pill · Palette chip (⌥⇧P) · Phase switcher chip (t)
         let modeLabel: String
         let modeColor: NSColor
         switch engine.mode {
@@ -2042,17 +2356,17 @@ final class ThunkTopBarView: NSView {
                 modeLabel = "d…"
                 modeColor = Palette.stemError
             } else {
-                modeLabel = "nav"
+                modeLabel = "Nav"
                 modeColor = Palette.accent
             }
         case .edit:
-            modeLabel = "edit"
+            modeLabel = "Edit"
             modeColor = Palette.stemWorking
         case .filter:
-            modeLabel = "/ filter"
+            modeLabel = "Filter"
             modeColor = Palette.stemBlocked
         case .command:
-            modeLabel = ": cmd"
+            modeLabel = "Command"
             modeColor = Palette.stemDone
         }
 
@@ -2062,49 +2376,59 @@ final class ThunkTopBarView: NSView {
         ]
         let modeStr = modeLabel as NSString
         let modeSize = modeStr.size(withAttributes: modeAttrs)
+        let chipH: CGFloat = 24
+        let modeW = modeSize.width + 16
+        let modeRect = NSRect(x: bounds.width - modeW - 18, y: floor(midY - chipH / 2), width: modeW, height: chipH)
+        let modePath = NSBezierPath(roundedRect: modeRect, xRadius: chipH / 2, yRadius: chipH / 2)
+        modeColor.withAlphaComponent(Palette.active.isDark ? 0.16 : 0.12).setFill()
+        modePath.fill()
+        modeStr.draw(at: NSPoint(x: modeRect.minX + 8, y: modeRect.minY + floor((chipH - modeSize.height) / 2)), withAttributes: modeAttrs)
 
-        let pillW = modeSize.width + 14
-        let pillH: CGFloat = 20
-        let pillRect = NSRect(x: bounds.width - pillW - 14, y: floor((bounds.height - pillH) / 2), width: pillW, height: pillH)
-        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4)
-        modeColor.withAlphaComponent(0.14).setFill()
-        pillPath.fill()
-        modeStr.draw(at: NSPoint(x: pillRect.minX + 7, y: pillRect.minY + floor((pillH - modeSize.height) / 2)), withAttributes: modeAttrs)
+        var rightCursor = modeRect.minX - 8
 
-        let hints: String
-        switch engine.mode {
-        case .nav:
-            if bounds.width >= 960 {
-                hints = "hjkl nav · HJKL move · ⌥⇧p palette · u undo · esc"
-            } else if bounds.width >= 620 {
-                hints = "⌥⇧p palette · / filter · esc"
-            } else {
-                hints = "⌥⇧p palette"
-            }
-        case .edit:
-            hints = bounds.width >= 760
-                ? "enter next · ⇧enter newline · tab indent · esc done"
-                : "enter next · esc done"
-        case .filter:
-            hints = "enter keep · esc clear"
-        case .command:
-            hints = "↑↓ pick · enter run · esc close"
+        // Clickable Phase switcher chip ("dusk" / "day" / "blue hour")
+        let phaseLabel = Palette.currentPhase.label as NSString
+        let phaseAttrs: [NSAttributedString.Key: Any] = [
+            .font: Typography.monoSmall,
+            .foregroundColor: Palette.contentSec
+        ]
+        let phaseSize = phaseLabel.size(withAttributes: phaseAttrs)
+        let phaseW = phaseSize.width + 26
+        phaseChipRect = NSRect(x: rightCursor - phaseW, y: floor(midY - chipH / 2), width: phaseW, height: chipH)
+        let phasePath = NSBezierPath(roundedRect: phaseChipRect, xRadius: chipH / 2, yRadius: chipH / 2)
+        Palette.surfaceSubtle.setFill()
+        phasePath.fill()
+        MineralDraw.drawTopSheen(in: phaseChipRect, radius: chipH / 2)
+        // Phase swatch dot
+        let swSize: CGFloat = 7
+        Palette.accent.setFill()
+        NSBezierPath(ovalIn: NSRect(x: phaseChipRect.minX + 9, y: phaseChipRect.midY - swSize / 2, width: swSize, height: swSize)).fill()
+        phaseLabel.draw(at: NSPoint(x: phaseChipRect.minX + 20, y: phaseChipRect.minY + floor((chipH - phaseSize.height) / 2)), withAttributes: phaseAttrs)
+        rightCursor = phaseChipRect.minX - 8
+
+        // Clickable Command Palette chip ("⌥⇧P") on medium+ widths
+        if bounds.width >= 540 {
+            let palStr = "⌥⇧P" as NSString
+            let palAttrs: [NSAttributedString.Key: Any] = [
+                .font: Typography.monoSmall,
+                .foregroundColor: Palette.meta
+            ]
+            let palSize = palStr.size(withAttributes: palAttrs)
+            let palW = palSize.width + 16
+            paletteChipRect = NSRect(x: rightCursor - palW, y: floor(midY - chipH / 2), width: palW, height: chipH)
+            let palPath = NSBezierPath(roundedRect: paletteChipRect, xRadius: chipH / 2, yRadius: chipH / 2)
+            Palette.surfaceSubtle.setFill()
+            palPath.fill()
+            MineralDraw.drawTopSheen(in: paletteChipRect, radius: chipH / 2)
+            palStr.draw(at: NSPoint(x: paletteChipRect.minX + 8, y: paletteChipRect.minY + floor((chipH - palSize.height) / 2)), withAttributes: palAttrs)
+            rightCursor = paletteChipRect.minX - 10
+        } else {
+            paletteChipRect = .zero
         }
 
-        let hintAttrs: [NSAttributedString.Key: Any] = [
-            .font: Typography.monoSmall,
-            .foregroundColor: Palette.meta
-        ]
-        let hintStr = hints as NSString
-        let hintSize = hintStr.size(withAttributes: hintAttrs)
-        let hintY = floor((bounds.height - hintSize.height) / 2)
-
-        // Optional transient status / filter / zoom badges (clipped before right hint)
-        var statusX = 16 + leftSize.width + 14
-        let rightLimit = pillRect.minX - 14
-        let hintX = pillRect.minX - hintSize.width - 14
-        let showHint = (engine.statusMessage == nil) && (hintX > statusX + 20)
-        let badgeLimit = showHint ? (hintX - 14) : rightLimit
+        // Center-left: active filter badge, zoom badge, or transient status toast (strictly clipped)
+        var statusX = metaPillRect.maxX + 12
+        let badgeLimit = rightCursor - 8
 
         if !engine.filterQuery.isEmpty && engine.mode == .nav {
             let fBadge = "/ \(engine.filterQuery)" as NSString
@@ -2114,19 +2438,19 @@ final class ThunkTopBarView: NSView {
             ]
             let fSize = fBadge.size(withAttributes: fAttrs)
             if statusX + fSize.width <= badgeLimit {
-                fBadge.draw(at: NSPoint(x: statusX, y: floor((bounds.height - fSize.height) / 2)), withAttributes: fAttrs)
+                fBadge.draw(at: NSPoint(x: statusX, y: floor(midY - fSize.height / 2)), withAttributes: fAttrs)
                 statusX += fSize.width + 12
             }
         }
         if engine.isZoomed {
-            let zBadge = "zoom" as NSString
+            let zBadge = "Zoom" as NSString
             let zAttrs: [NSAttributedString.Key: Any] = [
                 .font: Typography.monoSmall,
                 .foregroundColor: Palette.stemWorking
             ]
             let zSize = zBadge.size(withAttributes: zAttrs)
             if statusX + zSize.width <= badgeLimit {
-                zBadge.draw(at: NSPoint(x: statusX, y: floor((bounds.height - zSize.height) / 2)), withAttributes: zAttrs)
+                zBadge.draw(at: NSPoint(x: statusX, y: floor(midY - zSize.height / 2)), withAttributes: zAttrs)
                 statusX += zSize.width + 12
             }
         }
@@ -2139,12 +2463,42 @@ final class ThunkTopBarView: NSView {
                 .paragraphStyle: mStyle
             ]
             let mSize = (msg as NSString).size(withAttributes: mAttrs)
-            let mRect = NSRect(x: statusX, y: floor((bounds.height - mSize.height) / 2), width: badgeLimit - statusX, height: mSize.height + 2)
+            let mRect = NSRect(x: statusX, y: floor(midY - mSize.height / 2), width: badgeLimit - statusX, height: mSize.height + 2)
             (msg as NSString).draw(in: mRect, withAttributes: mAttrs)
+        } else if engine.mode == .nav && bounds.width >= 1040 {
+            let hint = "hjkl Nav · HJKL Move · t Phase · u Undo" as NSString
+            let hintAttrs: [NSAttributedString.Key: Any] = [
+                .font: Typography.monoSmall,
+                .foregroundColor: Palette.meta.withAlphaComponent(0.8)
+            ]
+            let hSize = hint.size(withAttributes: hintAttrs)
+            let hintX = badgeLimit - hSize.width
+            if hintX > statusX + 16 {
+                hint.draw(at: NSPoint(x: hintX, y: floor(midY - hSize.height / 2)), withAttributes: hintAttrs)
+            }
         }
 
-        if showHint {
-            hintStr.draw(at: NSPoint(x: hintX, y: hintY), withAttributes: hintAttrs)
+        // Subtle bottom gradient hairline rule
+        let ruleRect = NSRect(x: 18, y: bounds.height - 1, width: max(0, bounds.width - 36), height: 1)
+        if let grad = NSGradient(colorsAndLocations:
+            (Palette.strokeSubtle.withAlphaComponent(0.0), 0.0),
+            (Palette.strokeSubtle, 0.12),
+            (Palette.strokeSubtle, 0.88),
+            (Palette.strokeSubtle.withAlphaComponent(0.0), 1.0)
+        ) {
+            grad.draw(in: ruleRect, angle: 0)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if phaseChipRect.contains(pt) {
+            controller?.cyclePhase()
+            return
+        }
+        if paletteChipRect.contains(pt) {
+            controller?.handlePaletteNotification()
+            return
         }
     }
 }
@@ -2157,44 +2511,57 @@ final class ThunkBarContainerView: NSView {
     var onClickSuggestion: ((Int) -> Void)?
 
     override func draw(_ dirtyRect: NSRect) {
-        Palette.surfaceSubtle.setFill()
+        Palette.canvas.setFill()
         dirtyRect.fill()
+
+        // Carved ceramic well for filter / command input
+        let inputWell = NSRect(x: 18, y: 8, width: max(120, bounds.width - 36), height: 34)
+        MineralDraw.drawRecessedWell(in: inputWell, radius: 12, focusRing: Palette.accent.withAlphaComponent(0.45))
 
         // Prefix symbol ("/" or ":")
         let prefixAttrs: [NSAttributedString.Key: Any] = [
             .font: Typography.monoMedium,
             .foregroundColor: Palette.accent
         ]
-        (prefixSymbol as NSString).draw(at: NSPoint(x: 16, y: 9), withAttributes: prefixAttrs)
+        let pSize = (prefixSymbol as NSString).size(withAttributes: prefixAttrs)
+        (prefixSymbol as NSString).draw(at: NSPoint(x: inputWell.minX + 14, y: floor(inputWell.midY - pSize.height / 2)), withAttributes: prefixAttrs)
 
-        // Suggestions list below input row
-        var y: CGFloat = 34
+        // Suggestions list below input well
+        var y: CGFloat = 50
         for (idx, item) in suggestions.enumerated() {
-            let rowRect = NSRect(x: 10, y: y, width: bounds.width - 20, height: 24)
+            let rowRect = NSRect(x: 18, y: y, width: max(120, bounds.width - 36), height: 28)
             if idx == selectedSuggestionIndex {
-                let p = NSBezierPath(roundedRect: rowRect, xRadius: 4, yRadius: 4)
+                let p = NSBezierPath(roundedRect: rowRect, xRadius: 10, yRadius: 10)
                 Palette.surfaceRaised.setFill()
                 p.fill()
+                MineralDraw.drawTopSheen(in: rowRect, radius: 10)
             }
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: Typography.monoMedium,
                 .foregroundColor: idx == selectedSuggestionIndex ? Palette.content : Palette.contentSec
             ]
-            (item.title as NSString).draw(at: NSPoint(x: 24, y: y + 4), withAttributes: titleAttrs)
+            let tSize = (item.title as NSString).size(withAttributes: titleAttrs)
+            (item.title as NSString).draw(at: NSPoint(x: rowRect.minX + 14, y: floor(rowRect.midY - tSize.height / 2)), withAttributes: titleAttrs)
 
             let detailAttrs: [NSAttributedString.Key: Any] = [
                 .font: Typography.monoSmall,
                 .foregroundColor: Palette.meta
             ]
-            (item.detail as NSString).draw(at: NSPoint(x: 180, y: y + 5), withAttributes: detailAttrs)
-            y += 24
+            let dSize = (item.detail as NSString).size(withAttributes: detailAttrs)
+            (item.detail as NSString).draw(at: NSPoint(x: rowRect.minX + 170, y: floor(rowRect.midY - dSize.height / 2)), withAttributes: detailAttrs)
+            y += 28
         }
+
+        // Bottom hairline rule
+        let ruleRect = NSRect(x: 18, y: bounds.height - 1, width: max(0, bounds.width - 36), height: 1)
+        Palette.strokeSubtle.withAlphaComponent(0.75).setFill()
+        ruleRect.fill()
     }
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        guard pt.y >= 34 else { return }
-        let idx = Int((pt.y - 34) / 24)
+        guard pt.y >= 50 else { return }
+        let idx = Int((pt.y - 50) / 28)
         if idx >= 0 && idx < suggestions.count {
             onClickSuggestion?(idx)
         }
@@ -2240,6 +2607,7 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         self.startAction = startAction
         self.store = ScratchFileStore()
         self.foldStore = FoldStore()
+        Palette.currentPhase = self.foldStore.phase
         let doc = store.loadCurrent()
         let folds = foldStore.foldedKeys(for: doc.weekId)
         self.engine = ThunkEngine(document: doc, foldedKeys: folds)
@@ -2320,9 +2688,12 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         rootView = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 680))
         rootView.wantsLayer = true
         rootView.layer?.backgroundColor = Palette.canvas.cgColor
-        rootView.layer?.cornerRadius = 10
+        rootView.layer?.cornerRadius = 22
+        rootView.layer?.borderWidth = 1.0
+        rootView.layer?.borderColor = Palette.strokeSubtle.cgColor
         rootView.layer?.masksToBounds = true
         panel.contentView = rootView
+        panel.appearance = NSAppearance(named: Palette.active.isDark ? .darkAqua : .aqua)
 
         topBarView = ThunkTopBarView(frame: .zero)
         topBarView.controller = self
@@ -2491,8 +2862,19 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         panel.setFrame(NSRect(x: originX, y: originY, width: targetW, height: targetH), display: true)
         layoutRootSubviews()
 
+        let wasVisible = panel.isVisible
+        if !wasVisible {
+            panel.alphaValue = 0.0
+        }
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        if !wasVisible {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.11
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1.0
+            }
+        }
 
         if capture {
             if case .edit(let isNew) = engine.mode {
@@ -2528,19 +2910,51 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: Phase Switching (Dusk · Day · Blue hour)
+
+    func cyclePhase() {
+        applyPhase(Palette.currentPhase.next, announce: true)
+    }
+
+    func applyPhase(_ phase: Phase, announce: Bool) {
+        Palette.currentPhase = phase
+        foldStore.setPhase(phase)
+        panel.appearance = NSAppearance(named: Palette.active.isDark ? .darkAqua : .aqua)
+        rootView.layer?.backgroundColor = Palette.canvas.cgColor
+        rootView.layer?.borderColor = Palette.strokeSubtle.cgColor
+        scrollView.backgroundColor = Palette.canvas
+        editorTextView.backgroundColor = Palette.rowEditing
+        editorTextView.textColor = Palette.content
+        editorTextView.insertionPointColor = Palette.accent
+        editorTextView.selectedTextAttributes = [
+            .backgroundColor: Palette.accent.withAlphaComponent(0.28),
+            .foregroundColor: Palette.content
+        ]
+        barTextField.textColor = Palette.content
+        if let fieldEditor = barTextField.currentEditor() as? NSTextView {
+            fieldEditor.insertionPointColor = Palette.accent
+            fieldEditor.textColor = Palette.content
+        }
+        if announce {
+            flashStatus("Phase · \(phase.label)")
+        }
+        relayoutAll()
+        barContainerView.needsDisplay = true
+    }
+
     // MARK: Layout Coordination
 
     private func layoutRootSubviews() {
         let bounds = rootView.bounds
-        let topH: CGFloat = 38
+        let topH: CGFloat = 52
         topBarView.frame = NSRect(x: 0, y: bounds.height - topH, width: bounds.width, height: topH)
 
         var barH: CGFloat = 0
         if !barContainerView.isHidden {
             let suggestionCount = barContainerView.suggestions.count
-            barH = 34 + CGFloat(suggestionCount) * 24 + (suggestionCount > 0 ? 6 : 0)
+            barH = 50 + CGFloat(suggestionCount) * 28 + (suggestionCount > 0 ? 10 : 0)
             barContainerView.frame = NSRect(x: 0, y: bounds.height - topH - barH, width: bounds.width, height: barH)
-            barTextField.frame = NSRect(x: 34, y: 8, width: bounds.width - 48, height: 20)
+            barTextField.frame = NSRect(x: 48, y: 15, width: max(80, bounds.width - 80), height: 20)
             barContainerView.needsDisplay = true
         }
 
@@ -2636,9 +3050,12 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         editorTextView.isEditingHeader = isHeader
 
         let para = NSMutableParagraphStyle()
-        para.lineHeightMultiple = 1.22
+        para.lineHeightMultiple = 1.32
         let font = isHeader ? Typography.columnTitle : Typography.uiRegular
         editorTextView.font = font
+        editorTextView.backgroundColor = Palette.rowEditing
+        editorTextView.textColor = Palette.content
+        editorTextView.insertionPointColor = Palette.accent
         editorTextView.defaultParagraphStyle = para
         editorTextView.typingAttributes = [
             .font: font,
@@ -2752,7 +3169,17 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
     private func updateCommandSuggestions(for rawInput: String) {
         let q = rawInput.trimmingCharacters(in: .whitespaces).lowercased()
 
-        if q.hasPrefix("week") {
+        if q.hasPrefix("phase") || q.hasPrefix("theme") {
+            let arg = q.components(separatedBy: .whitespaces).dropFirst().joined(separator: " ")
+            let list: [(String, String)] = [
+                ("phase dusk", "Warm obsidian dark ground"),
+                ("phase day", "Warm parchment light ground"),
+                ("phase bluehour", "Deep mineral slate blue")
+            ]
+            barContainerView.suggestions = arg.isEmpty
+                ? list
+                : list.filter { $0.0.contains(arg) || $0.1.contains(arg) }
+        } else if q.hasPrefix("week") {
             let arg = String(q.dropFirst(4)).trimmingCharacters(in: .whitespaces)
             var list: [(String, String)] = []
             let currentW = WeekHelper.weekId()
@@ -2775,16 +3202,17 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
             barContainerView.suggestions = Array(list.prefix(8))
         } else {
             let base: [(String, String)] = [
-                ("inbox", "new timestamped capture in inbox (a)"),
-                ("new-thread", "create a new thread column (n)"),
-                ("zoom", "toggle focus zoom on active column (z)"),
-                ("undo", "undo last change (u / ⌘z)"),
-                ("redo", "redo last change (U / ⌘⇧z)"),
-                ("week", "switch or list weekly scratch files"),
-                ("carry", "copy unfinished threads from previous week"),
-                ("copy-triage", "copy claude triage prompt + file path"),
-                ("reload", "reload current file from disk"),
-                ("quit", "quit thunk daemon")
+                ("phase", "Switch theme phase: Dusk · Day · Blue hour (t)"),
+                ("inbox", "New timestamped capture in Inbox (a)"),
+                ("new-thread", "Create a new thread column (n)"),
+                ("zoom", "Toggle focus zoom on active column (z)"),
+                ("undo", "Undo last change (u / ⌘Z)"),
+                ("redo", "Redo last change (U / ⌘⇧Z)"),
+                ("week", "Switch or list weekly scratch files"),
+                ("carry", "Copy unfinished threads from previous week"),
+                ("copy-triage", "Copy Claude triage prompt + file path"),
+                ("reload", "Reload current file from disk"),
+                ("quit", "Quit Thunk daemon")
             ]
             barContainerView.suggestions = q.isEmpty
                 ? base
@@ -2812,9 +3240,9 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
     private func executeSelectedSuggestion() {
         guard barContainerView.selectedSuggestionIndex < barContainerView.suggestions.count else { return }
         let picked = barContainerView.suggestions[barContainerView.selectedSuggestionIndex].title
-        if picked == "week" {
-            barTextField.stringValue = "week "
-            updateCommandSuggestions(for: "week ")
+        if picked == "week" || picked == "phase" {
+            barTextField.stringValue = "\(picked) "
+            updateCommandSuggestions(for: "\(picked) ")
             relayoutAll()
             return
         }
@@ -2831,9 +3259,9 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         }
         if engine.mode == .command {
             let trimmed = text.trimmingCharacters(in: .whitespaces)
-            if trimmed == "week" {
-                barTextField.stringValue = "week "
-                updateCommandSuggestions(for: "week ")
+            if trimmed == "week" || trimmed == "phase" {
+                barTextField.stringValue = "\(trimmed) "
+                updateCommandSuggestions(for: "\(trimmed) ")
                 relayoutAll()
                 return
             }
@@ -2866,6 +3294,20 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
         panel.makeFirstResponder(boardView)
 
         switch cmd {
+        case "phase", "theme":
+            let arg = parts.dropFirst().joined(separator: " ")
+            if arg.isEmpty {
+                cyclePhase()
+                return
+            }
+            if let nextPhase = Phase.parse(arg) {
+                applyPhase(nextPhase, announce: true)
+            } else {
+                flashStatus("unknown phase: \(arg) (use dusk, day, bluehour)")
+                relayoutAll()
+            }
+            return
+
         case "inbox":
             _ = engine.insertInboxCapture()
             saveDocument()
@@ -3155,7 +3597,7 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
                 }
                 relayoutAll(); boardView.scrollSelectionIntoView(); return true
             } else {
-                flashStatus("use ⇧⌫ / ⌘⌫ or dd to delete · u / ⌘z undo")
+                flashStatus("Use ⇧⌫ / ⌘⌫ or dd to delete · u / ⌘Z to undo")
                 return true
             }
         default:
@@ -3242,6 +3684,9 @@ final class ThunkAppController: NSObject, NSApplicationDelegate {
             }
         case ("y", false):
             yankFocused()
+            return true
+        case ("t", false):
+            cyclePhase()
             return true
         case ("z", false):
             engine.isZoomed.toggle()
@@ -3450,11 +3895,179 @@ func runSelfTests() -> Int32 {
     }
 }
 
+// MARK: - Offscreen Retina Snapshot Renderer (--snapshot <phase> <out.png>)
+
+func renderSnapshot(phaseArg: String, outPath: String) -> Int32 {
+    guard let phase = Phase.parse(phaseArg) else {
+        fputs("Invalid phase '\(phaseArg)'. Use dusk, day, or bluehour.\n", stderr)
+        return 1
+    }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+
+    Palette.currentPhase = phase
+
+    let demoMarkdown = """
+    # 2026-W48
+
+    ## ◦ Inbox
+    - 14:12 Ask Dana re: arm64 CI runner flakes
+    - 14:38 Dictate rough thoughts on vsock egress proxy
+    - ╵ Test Option-Shift-N dictation capture flow
+
+    ## ╵ Swarm Envelope →keep
+    - Host daemon owns keys, egress proxy, and WAL
+      - ◦ Shared Linux microVM keeps 4–6 workers inside 24 GB
+      - ┃ Verify OAuth CLI base-URL override before v0
+    - • Banned free-form peer chat; hub-and-spoke only
+    - ┆ Check clean-room post-reap test verification
+      - ◦ Diff manifest proves zero out-of-lease writes
+
+    ## ┃ Q1 Architecture →team
+    - Publish Thunk as standalone native macOS repo
+      - • Wire Option-N / Option-Shift-N / Option-Shift-P
+      - ◦ Add headless thunk ls --json for agent queries
+    - ◦ Narrow capability leases over ~/notes/scratch
+    """
+
+    let doc = ThunkDocument.parse(demoMarkdown, weekId: "2026-W48")
+    // Fold one child subtree so the folded pill badge is showcased cleanly
+    var folded = Set<String>()
+    if doc.columns.count > 1, let item = doc.columns[1].entries.last?.item {
+        folded.insert(item.foldKey(columnTitle: doc.columns[1].title))
+    }
+    // Fold "check clean-room..." (index 4 in column 1)
+    if doc.columns.count > 1 {
+        for entry in doc.columns[1].entries {
+            if let b = entry.item, b.text.contains("clean-room") {
+                folded.insert(b.foldKey(columnTitle: doc.columns[1].title))
+            }
+        }
+    }
+
+    let controller = ThunkAppController(startAction: nil)
+    Palette.currentPhase = phase
+    controller.engine = ThunkEngine(document: doc, foldedKeys: folded)
+    controller.engine.selection = Selection(colIndex: 1, entryIndex: 0)
+
+    let size = NSSize(width: 1180, height: 610)
+    let topH: CGFloat = 52
+    let boardH = size.height - topH
+
+    let topBar = ThunkTopBarView(frame: NSRect(x: 0, y: 0, width: size.width, height: topH))
+    topBar.controller = controller
+
+    let board = ThunkBoardView(frame: NSRect(x: 0, y: 0, width: size.width, height: boardH))
+    board.controller = controller
+    board.isPortraitLayout = false
+    board.recomputeLayout(viewportSize: NSSize(width: size.width, height: boardH))
+
+    // Render true 2x Retina bitmap directly via CoreGraphics
+    let pad: CGFloat = 28
+    let canvasSize = NSSize(width: size.width + pad * 2, height: size.height + pad * 2)
+    let scale: CGFloat = 2.0
+    let pxW = Int(canvasSize.width * scale)
+    let pxH = Int(canvasSize.height * scale)
+
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pxW,
+        pixelsHigh: pxH,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .calibratedRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else {
+        fputs("Failed to allocate bitmap\n", stderr)
+        return 1
+    }
+    rep.size = canvasSize
+
+    withExtendedLifetime(controller) {
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+
+            // Outer mineral backdrop slightly stepped from canvas
+            let outerBg = phase.isDark ? Palette.wellBg : Palette.surfaceSubtle
+            outerBg.setFill()
+            NSRect(origin: .zero, size: canvasSize).fill()
+
+            // Drop shadow under 22pt floating sheet
+            let sheetRect = NSRect(x: pad, y: pad, width: size.width, height: size.height)
+            let sheetPath = NSBezierPath(roundedRect: sheetRect, xRadius: 22, yRadius: 22)
+            NSGraphicsContext.saveGraphicsState()
+            let shadow = NSShadow()
+            shadow.shadowColor = Palette.shadowColor.withAlphaComponent(phase.isDark ? 0.58 : 0.20)
+            shadow.shadowBlurRadius = 26
+            shadow.shadowOffset = NSSize(width: 0, height: -8)
+            shadow.set()
+            Palette.canvas.setFill()
+            sheetPath.fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Clip to rounded floating sheet and draw flipped views in native 2x coordinates
+            NSGraphicsContext.saveGraphicsState()
+            sheetPath.addClip()
+
+            // Top bar (occupies top 52pt of sheet; flipped NSGraphicsContext so text renders upright!)
+            NSGraphicsContext.saveGraphicsState()
+            let topCG = ctx.cgContext
+            topCG.translateBy(x: pad, y: pad + size.height)
+            topCG.scaleBy(x: 1.0, y: -1.0)
+            let flippedTopCtx = NSGraphicsContext(cgContext: topCG, flipped: true)
+            NSGraphicsContext.current = flippedTopCtx
+            topBar.draw(topBar.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Board (occupies bottom boardH of sheet; flipped NSGraphicsContext)
+            NSGraphicsContext.saveGraphicsState()
+            let boardCG = ctx.cgContext
+            boardCG.translateBy(x: pad, y: pad + boardH)
+            boardCG.scaleBy(x: 1.0, y: -1.0)
+            let flippedBoardCtx = NSGraphicsContext(cgContext: boardCG, flipped: true)
+            NSGraphicsContext.current = flippedBoardCtx
+            board.draw(board.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Subtle 1pt outer sheet rim
+            Palette.strokeSubtle.setStroke()
+            sheetPath.lineWidth = 1.0
+            sheetPath.stroke()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    guard let png = rep.representation(using: .png, properties: [:]) else {
+        fputs("Failed to encode PNG\n", stderr)
+        return 1
+    }
+    let outURL = URL(fileURLWithPath: outPath)
+    try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do {
+        try png.write(to: outURL)
+        print("[snapshot] wrote \(outPath) (\(pxW)x\(pxH))")
+        return 0
+    } catch {
+        fputs("Failed writing \(outPath): \(error)\n", stderr)
+        return 1
+    }
+}
+
 // MARK: - Entry Point
 
 let args = CommandLine.arguments
 if args.contains("--self-test") {
     exit(runSelfTests())
+}
+if let snapIdx = args.firstIndex(of: "--snapshot"), snapIdx + 2 < args.count {
+    exit(renderSnapshot(phaseArg: args[snapIdx + 1], outPath: args[snapIdx + 2]))
 }
 
 let lock = InstanceLock()
