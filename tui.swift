@@ -42,25 +42,8 @@ enum ANSI {
 }
 
 extension Stem {
-    var stateName: String {
-        switch self {
-        case .error:   return "error"
-        case .blocked: return "blocked"
-        case .working: return "working"
-        case .done:    return "done"
-        case .idle:    return "idle"
-        }
-    }
-
-    var ansiColor: String {
-        switch self {
-        case .error:   return ANSI.red
-        case .blocked: return ANSI.yellow
-        case .working: return ANSI.blue
-        case .done:    return ANSI.green
-        case .idle:    return ANSI.brightBlack
-        }
-    }
+    var stateName: String { signal.key }
+    var ansiColor: String { signal.ansiForegroundSGR }
 
     static func parseStateName(_ raw: String) -> Stem? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -318,7 +301,7 @@ private var gWinchFlag: sig_atomic_t = 0
 private var gTerminateFlag: sig_atomic_t = 0
 
 private let gRestoreSequenceBytes: [UInt8] = Array(
-    (ANSI.reset + ANSI.disableMouse + ANSI.disablePaste + ANSI.showCursor + ANSI.exitAlt).utf8
+    (ANSI.reset + ANSI.disablePaste + ANSI.showCursor + ANSI.exitAlt).utf8
 )
 
 private func writeAllFD(_ fd: Int32, bytes: UnsafePointer<UInt8>, count: Int) {
@@ -361,8 +344,8 @@ private func handleWinchSignal(_ sig: Int32) {
 }
 
 private func handleTerminateSignal(_ sig: Int32) {
+    // Flag-only so in-flight frames never corrupt the main screen; run() commits draft & restores cleanly.
     gTerminateFlag = sig
-    restoreTerminalSignalSafe()
 }
 
 private func handleAtExit() {
@@ -415,10 +398,11 @@ final class TerminalSession {
         termAction.sa_flags = 0
         sigaction(SIGINT, &termAction, nil)
         sigaction(SIGTERM, &termAction, nil)
+        sigaction(SIGHUP, &termAction, nil)
 
         writeStringFD(
             STDOUT_FILENO,
-            ANSI.enterAlt + ANSI.hideCursor + ANSI.enablePaste + ANSI.enableMouse + ANSI.clearScreen
+            ANSI.enterAlt + ANSI.hideCursor + ANSI.enablePaste + ANSI.clearScreen
         )
         return true
     }
@@ -505,10 +489,10 @@ final class InputReader {
 
         let b0 = buffer[0]
 
-        // ESC or escape sequence
+        // ESC or escape sequence (75ms wait tolerates mobile/SSH packet jitter)
         if b0 == 0x1B {
             if buffer.count == 1 {
-                _ = readMore(timeoutMs: 25)
+                _ = readMore(timeoutMs: 75)
             }
             if buffer.count == 1 {
                 buffer.removeFirst()
@@ -518,7 +502,7 @@ final class InputReader {
             if b1 == UInt8(ascii: "[") {
                 return parseCSI()
             } else if b1 == UInt8(ascii: "O") {
-                if buffer.count < 3 { _ = readMore(timeoutMs: 20) }
+                if buffer.count < 3 { _ = readMore(timeoutMs: 40) }
                 if buffer.count >= 3 {
                     let b2 = buffer[2]
                     buffer.removeFirst(3)
@@ -533,11 +517,11 @@ final class InputReader {
                     }
                 }
                 buffer.removeFirst(min(2, buffer.count))
-                return .escape
+                return .timeout
             } else {
-                // Unknown alt-sequence: consume ESC cleanly
-                buffer.removeFirst()
-                return .escape
+                // Unknown Alt/Meta sequence (e.g. ESC+d): swallow both bytes so trailing char never mutates state!
+                buffer.removeFirst(min(2, buffer.count))
+                return .timeout
             }
         }
 
@@ -612,9 +596,10 @@ final class InputReader {
                 }
             }
             attempts += 1
-            if attempts > 5 || readMore(timeoutMs: 25) <= 0 {
-                buffer.removeFirst(min(2, buffer.count))
-                return .escape
+            if attempts > 5 || readMore(timeoutMs: 45) <= 0 {
+                // Drop incomplete CSI cleanly without emitting a spurious key
+                buffer.removeFirst(min(idx, buffer.count))
+                return .timeout
             }
         }
     }
@@ -811,27 +796,133 @@ func parseCLIOptions(_ args: [String]) -> CLIOptions {
     return opts
 }
 
+func sanitizePastedText(_ raw: String, allowNewlines: Bool) -> String {
+    let normalized = raw
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    var out = ""
+    out.reserveCapacity(normalized.count)
+    for scalar in normalized.unicodeScalars {
+        let v = scalar.value
+        if scalar == "\t" {
+            out.append("  ")
+        } else if scalar == "\n" {
+            out.append(allowNewlines ? "\n" : " ")
+        } else if v < 0x20 || v == 0x7F {
+            continue // Strip ESC and C0 control chars
+        } else {
+            out.unicodeScalars.append(scalar)
+        }
+    }
+    return out
+}
+
+func runCLICapture(_ args: [String]) -> Int32 {
+    var weekId = WeekHelper.weekId()
+    var stemOverride: Stem? = nil
+    var textParts: [String] = []
+
+    var i = 0
+    while i < args.count {
+        let arg = args[i]
+        if (arg == "--week" || arg == "-w"), i + 1 < args.count {
+            i += 1
+            let val = args[i].uppercased()
+            guard WeekHelper.isValidWeekId(val) else {
+                fputs("thunk capture: invalid week '\(args[i])' (expected YYYY-Www)\n", stderr)
+                return 1
+            }
+            weekId = val
+        } else if arg.hasPrefix("--week=") {
+            let raw = String(arg.dropFirst("--week=".count))
+            let val = raw.uppercased()
+            guard WeekHelper.isValidWeekId(val) else {
+                fputs("thunk capture: invalid week '\(raw)' (expected YYYY-Www)\n", stderr)
+                return 1
+            }
+            weekId = val
+        } else if arg == "--state", i + 1 < args.count {
+            i += 1
+            guard let st = Stem.parseStateName(args[i]) else {
+                fputs("thunk capture: invalid state '\(args[i])'\n", stderr)
+                return 1
+            }
+            stemOverride = st
+        } else if arg.hasPrefix("--state=") {
+            let raw = String(arg.dropFirst("--state=".count))
+            guard let st = Stem.parseStateName(raw) else {
+                fputs("thunk capture: invalid state '\(raw)'\n", stderr)
+                return 1
+            }
+            stemOverride = st
+        } else if arg == "--" {
+            textParts.append(contentsOf: args[(i + 1)...])
+            break
+        } else {
+            textParts.append(arg)
+        }
+        i += 1
+    }
+
+    var inlineText = textParts.joined(separator: " ")
+    if inlineText.isEmpty && isatty(STDIN_FILENO) == 0 {
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        inlineText = String(data: data, encoding: .utf8) ?? ""
+    }
+
+    let cleaned = sanitizePastedText(inlineText, allowNewlines: true)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    // Non-interactive quick capture (phone CLI or pipe): append to Inbox and exit immediately!
+    if !cleaned.isEmpty {
+        let store = ScratchFileStore(weekId: weekId)
+        let doc = store.loadCurrent()
+        let foldStore = FoldStore()
+        let engine = ThunkEngine(document: doc, foldedKeys: foldStore.foldedKeys(for: doc.weekId))
+        let lines = cleaned.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        let ts = df.string(from: Date())
+        for (idx, line) in lines.enumerated() {
+            let payload = idx == 0 ? "\(ts) \(line)" : line
+            let bullet = BulletItem(indent: 0, stem: stemOverride, text: payload)
+            engine.document.columns[0].entries.append(.item(bullet))
+        }
+        store.flushPendingSave(document: engine.document)
+        let countStr = lines.count == 1 ? "1 item" : "\(lines.count) items"
+        writeStringFD(STDOUT_FILENO, "captured \(countStr) to \(weekId.lowercased()) inbox\n")
+        return 0
+    }
+
+    // No text provided: interactive one-shot capture TUI (exits cleanly once edit finishes)
+    let tui = ThunkTUI(weekId: weekId, startInCapture: true)
+    return tui.run()
+}
+
 func printCLIHelp() {
     let text = """
     thunk — native macOS & terminal scratchpad (~/notes/scratch/YYYY-Www.md)
 
     usage:
-      thunk                         open interactive TUI (or ls --plain when piped)
-      thunk top [--week YYYY-Www]   open full-screen interactive TUI
-      thunk capture | -c            open TUI in edit mode on a new inbox bullet
-      thunk up  [--week YYYY-Www]   inline ANSI-16 overview printed to scrollback
-      thunk ls  [options]           structured output for scripts & agents
-        --json                      JSON output
-        --plain                     plain text output (no ANSI escapes)
-        --state <state>             filter: error|blocked|working|done|idle
-        --tag <tag>                 filter: team|keep|drop
-        --week <YYYY-Www>           target ISO week (default: current week)
-      thunk --help | -h             show this help
+      thunk                           open interactive TUI (or ls --plain when piped)
+      thunk top [--week YYYY-Www]     open full-screen interactive TUI
+      thunk capture [text...]         quick-append to Inbox (or one-shot TUI capture if empty)
+      thunk -c [text...]              short alias for capture
+      thunk up  [--week YYYY-Www]     inline ANSI-16 overview printed to scrollback
+      thunk ls  [options]             structured output for scripts & agents
+        --json                        JSON output
+        --plain                       plain text output (no ANSI escapes)
+        --state <state>               filter: error|blocked|working|done|idle
+        --tag <tag>                   filter: team|keep|drop
+        --week <YYYY-Www>             target ISO week (default: current week)
+      thunk --help | -h               show this help
 
     gui daemon:
-      thunk --daemon                run macOS floating AppKit daemon
+      thunk --daemon                  run macOS floating AppKit daemon
       thunk --toggle | --capture | --palette | --show
-      thunk --self-test             run self-test suite
+      thunk --self-test               run self-test suite
       thunk --snapshot <phase> <out.png>
     """
     print(text)
@@ -1139,6 +1230,9 @@ final class ThunkTUI {
     private var statusExpiry: Date? = nil
     private var pendingDeleteExpiry: Date? = nil
     private var lastExternalCheck: Date = Date()
+    private var isDirty: Bool = false
+    private let startInCapture: Bool
+    private let oneShotCapture: Bool
 
     // Viewport scrolling state
     private var colScrollTop: [Int: Int] = [:]
@@ -1151,16 +1245,13 @@ final class ThunkTUI {
         self.foldStore = FoldStore()
         let doc = store.loadCurrent()
         self.engine = ThunkEngine(document: doc, foldedKeys: foldStore.foldedKeys(for: doc.weekId))
-        if startInCapture {
-            _ = engine.insertInboxCapture()
-            saveAtomic()
-            beginEdit(isNew: true)
-        }
+        self.startInCapture = startInCapture
+        self.oneShotCapture = startInCapture
     }
 
     func run() -> Int32 {
         guard session.enter() else {
-            // Non-TTY fallback: print plain output cleanly
+            // Non-TTY fallback: never write an empty capture stub; print plain output cleanly
             let out = formatCLIList(
                 document: engine.document,
                 filePath: store.fileURL().path,
@@ -1171,8 +1262,16 @@ final class ThunkTUI {
             return 0
         }
         defer {
-            saveAtomic()
+            // Only flush if a mutation is pending; never clobber GUI edits on clean read-only exit
+            if isDirty {
+                saveAtomic()
+            }
             session.leave()
+        }
+
+        if startInCapture {
+            _ = engine.insertInboxCapture()
+            beginEdit(isNew: true)
         }
 
         let sz = TerminalSession.size()
@@ -1198,6 +1297,10 @@ final class ThunkTUI {
 
             switch ev {
             case .eof:
+                // Commit any active draft on SSH hangup / SIGHUP / SIGTERM before exiting
+                if case .edit = engine.mode {
+                    commitCurrentEditAndExit(allowOneShotExit: false)
+                }
                 running = false
             case .resize:
                 let newSz = TerminalSession.size()
@@ -1208,11 +1311,7 @@ final class ThunkTUI {
                 if engine.mode == .nav && now.timeIntervalSince(lastExternalCheck) >= 1.0 {
                     lastExternalCheck = now
                     if let updated = store.checkExternalChange() {
-                        engine.document = updated
-                        foldStore.load()
-                        engine.foldedKeys = foldStore.foldedKeys(for: updated.weekId)
-                        engine.clampSelection()
-                        flashStatus("reloaded from disk")
+                        applyExternalReload(updated, announce: "reloaded from disk")
                         needsRender = true
                     }
                 }
@@ -1232,11 +1331,34 @@ final class ThunkTUI {
 
     // MARK: Persistence & Sync Helpers
 
+    private func applyExternalReload(_ updated: ThunkDocument, announce: String) {
+        let oldSel = engine.selection
+        let oldZoom = engine.isZoomed
+        let oldFilter = engine.filterQuery
+        foldStore.load()
+        // Rebuild engine so undo/redo stack is cleared and cannot resurrect stale pre-reload state
+        engine = ThunkEngine(document: updated, foldedKeys: foldStore.foldedKeys(for: updated.weekId))
+        engine.selection = oldSel
+        engine.isZoomed = oldZoom
+        engine.filterQuery = oldFilter
+        engine.clampSelection()
+        isDirty = false
+        flashStatus(announce)
+    }
+
     private func saveAtomic() {
         store.flushPendingSave(document: engine.document)
+        isDirty = false
+    }
+
+    private func markDirtyAndSave() {
+        isDirty = true
+        saveAtomic()
     }
 
     private func saveFolds() {
+        // Reload thunk.json first so TUI fold saves never clobber the GUI's active phase or other weeks
+        foldStore.load()
         foldStore.setFoldedKeys(engine.foldedKeys, for: engine.document.weekId)
     }
 
@@ -1259,9 +1381,8 @@ final class ThunkTUI {
     private func handleEvent(_ ev: TUIEvent) {
         if case .ctrl("c") = ev {
             if case .edit = engine.mode {
-                commitCurrentEditAndExit()
+                commitCurrentEditAndExit(allowOneShotExit: false)
             }
-            saveAtomic()
             running = false
             return
         }
@@ -1278,10 +1399,16 @@ final class ThunkTUI {
         }
     }
 
+    private func performDeleteFocused() {
+        if engine.deleteFocused() {
+            markDirtyAndSave()
+        }
+        formatEngineDeleteStatus()
+    }
+
     // MARK: NAV Mode
 
     private func handleNavEvent(_ ev: TUIEvent) {
-        // SGR mouse wheel works anywhere in NAV
         if case .mouseWheel(let delta, _, _) = ev {
             engine.moveRow(delta: delta)
             return
@@ -1315,12 +1442,7 @@ final class ThunkTUI {
             engine.pendingDeleteKey = false
             pendingDeleteExpiry = nil
             if ev == .char("d") {
-                if engine.deleteFocused() {
-                    saveAtomic()
-                    formatEngineDeleteStatus()
-                } else {
-                    formatEngineDeleteStatus()
-                }
+                performDeleteFocused()
                 return
             }
             // Fall through to process non-'d' key normally
@@ -1340,70 +1462,61 @@ final class ThunkTUI {
         case .pageUp:
             for _ in 0..<max(1, (rows - 5) / 2) { engine.moveRow(delta: -1) }
         case .char("H"):
-            if engine.moveSubtreeHorizontal(delta: -1) { saveAtomic() }
+            if engine.moveSubtreeHorizontal(delta: -1) { markDirtyAndSave() }
         case .char("L"):
-            if engine.moveSubtreeHorizontal(delta: 1) { saveAtomic() }
+            if engine.moveSubtreeHorizontal(delta: 1) { markDirtyAndSave() }
         case .char("J"):
-            if engine.moveSubtreeVertical(delta: 1) { saveAtomic() }
+            if engine.moveSubtreeVertical(delta: 1) { markDirtyAndSave() }
         case .char("K"):
-            if engine.moveSubtreeVertical(delta: -1) { saveAtomic() }
+            if engine.moveSubtreeVertical(delta: -1) { markDirtyAndSave() }
         case .char(">"):
-            if engine.demoteSubtree() { saveAtomic() }
+            if engine.demoteSubtree() { markDirtyAndSave() }
         case .char("<"):
-            if engine.promoteSubtree() { saveAtomic() }
+            if engine.promoteSubtree() { markDirtyAndSave() }
         case .tab, .char(" "):
             if engine.toggleFold() { saveFolds() }
         case .char("o"):
             _ = engine.insertSibling(below: true)
-            saveAtomic()
             beginEdit(isNew: true)
         case .char("O"):
             _ = engine.insertSibling(below: false)
-            saveAtomic()
             beginEdit(isNew: true)
         case .char("a"):
             _ = engine.insertInboxCapture()
-            saveAtomic()
             beginEdit(isNew: true)
         case .char("i"), .enter:
             beginEdit(isNew: false)
         case .char("n"):
             _ = engine.createNewThread()
-            saveAtomic()
             beginEdit(isNew: true)
         case .char("s"):
-            if engine.cycleStem(clearItemStem: false) { saveAtomic() }
+            if engine.cycleStem(clearItemStem: false) { markDirtyAndSave() }
         case .char("S"):
-            if engine.cycleStem(clearItemStem: true) { saveAtomic() }
+            if engine.cycleStem(clearItemStem: true) { markDirtyAndSave() }
         case .char("1"):
-            if engine.toggleTriage(.team) { saveAtomic() }
+            if engine.toggleTriage(.team) { markDirtyAndSave() }
         case .char("2"):
-            if engine.toggleTriage(.keep) { saveAtomic() }
+            if engine.toggleTriage(.keep) { markDirtyAndSave() }
         case .char("3"):
-            if engine.toggleTriage(.drop) { saveAtomic() }
+            if engine.toggleTriage(.drop) { markDirtyAndSave() }
         case .char("d"):
             engine.pendingDeleteKey = true
             pendingDeleteExpiry = Date().addingTimeInterval(1.5)
         case .ctrl("d"):
-            if engine.deleteFocused() {
-                saveAtomic()
-                formatEngineDeleteStatus()
-            } else {
-                formatEngineDeleteStatus()
-            }
+            performDeleteFocused()
         case .backspace, .delete:
             // Never delete on plain Backspace!
             flashStatus("use dd or ctrl-d to delete · u undo")
         case .char("u"):
             if engine.undo() {
-                saveAtomic()
+                markDirtyAndSave()
                 flashStatus("undo")
             } else {
                 flashStatus("nothing to undo")
             }
         case .char("U"), .ctrl("r"):
             if engine.redo() {
-                saveAtomic()
+                markDirtyAndSave()
                 flashStatus("redo")
             } else {
                 flashStatus("nothing to redo")
@@ -1417,6 +1530,8 @@ final class ThunkTUI {
             }
         case .char("z"):
             engine.isZoomed.toggle()
+        case .char("?"):
+            flashStatus("HJKL move · <> indent · tab fold · s stem · 123 tag · dd del · u undo · :week", duration: 5.0)
         case .char("/"):
             engine.mode = .filter
             barChars = Array(engine.filterQuery)
@@ -1426,7 +1541,6 @@ final class ThunkTUI {
             barChars = []
             barCursor = 0
         case .char("q"):
-            saveAtomic()
             running = false
         default:
             break
@@ -1447,19 +1561,29 @@ final class ThunkTUI {
     }
 
     private func beginEdit(isNew: Bool) {
+        // Lock Inbox column header against renaming (matches macOS GUI)
+        if !isNew && engine.selection.entryIndex == nil && engine.selection.colIndex == 0 {
+            flashStatus("inbox title is locked")
+            return
+        }
         engine.mode = .edit(isNew: isNew)
         editIsNew = isNew
         editChars = Array(currentFocusedText())
         editCursor = editChars.count
     }
 
-    private func commitCurrentEditAndExit() {
+    private func commitCurrentEditAndExit(allowOneShotExit: Bool = true) {
         let text = String(editChars)
-        _ = engine.commitEdit(text: text, isNew: editIsNew)
-        saveAtomic()
+        let changed = engine.commitEdit(text: text, isNew: editIsNew)
+        if changed {
+            markDirtyAndSave()
+        }
         engine.mode = .nav
         editChars = []
         editCursor = 0
+        if allowOneShotExit && oneShotCapture {
+            running = false
+        }
     }
 
     private func handleEditEvent(_ ev: TUIEvent) {
@@ -1476,11 +1600,13 @@ final class ThunkTUI {
                 commitCurrentEditAndExit()
             } else if editIsNew && trimmed.isEmpty {
                 commitCurrentEditAndExit()
+            } else if oneShotCapture {
+                commitCurrentEditAndExit()
             } else {
-                _ = engine.commitEdit(text: text, isNew: editIsNew)
-                saveAtomic()
+                if engine.commitEdit(text: text, isNew: editIsNew) {
+                    markDirtyAndSave()
+                }
                 _ = engine.insertSibling(below: true)
-                saveAtomic()
                 beginEdit(isNew: true)
             }
 
@@ -1488,14 +1614,14 @@ final class ThunkTUI {
             guard !isHeader else { return }
             syncDraftIntoFocusedBullet()
             if engine.demoteSubtree() {
-                saveAtomic()
+                markDirtyAndSave()
             }
 
         case .shiftTab:
             guard !isHeader else { return }
             syncDraftIntoFocusedBullet()
             if engine.promoteSubtree() {
-                saveAtomic()
+                markDirtyAndSave()
             }
 
         case .left, .ctrl("b"):
@@ -1539,11 +1665,9 @@ final class ThunkTUI {
             }
 
         case .paste(let raw):
-            let cleaned = raw.replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+            let cleaned = sanitizePastedText(raw, allowNewlines: !isHeader)
             if isHeader {
-                let single = cleaned.replacingOccurrences(of: "\n", with: " ")
-                let ins = Array(single)
+                let ins = Array(cleaned)
                 editChars.insert(contentsOf: ins, at: editCursor)
                 editCursor += ins.count
             } else {
@@ -1553,7 +1677,7 @@ final class ThunkTUI {
                     let prefix = String(editChars[0..<editCursor])
                     let suffix = String(editChars[editCursor..<editChars.count])
                     engine.splitPasteIntoBullets(lines: lines, currentPrefix: prefix, currentSuffix: suffix)
-                    saveAtomic()
+                    markDirtyAndSave()
                     editIsNew = false
                     editChars = Array(currentFocusedText())
                     editCursor = editChars.count
@@ -1629,7 +1753,7 @@ final class ThunkTUI {
             }
             return true
         case .paste(let raw):
-            let single = raw.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: " ")
+            let single = sanitizePastedText(raw, allowNewlines: false)
             let ins = Array(single)
             barChars.insert(contentsOf: ins, at: barCursor)
             barCursor += ins.count
@@ -1691,39 +1815,35 @@ final class ThunkTUI {
 
         switch cmd {
         case "q", "quit", "wq":
-            saveAtomic()
+            if isDirty { saveAtomic() }
             running = false
-
-        case "w", "write":
-            saveAtomic()
-            flashStatus("saved \(engine.document.weekId.lowercased())")
 
         case "reload", "e":
             let loaded = store.loadCurrent()
-            foldStore.load()
-            engine.document = loaded
-            engine.foldedKeys = foldStore.foldedKeys(for: loaded.weekId)
-            engine.clampSelection()
-            flashStatus("reloaded \(loaded.weekId.lowercased())")
+            applyExternalReload(loaded, announce: "reloaded \(loaded.weekId.lowercased())")
 
         case "week":
-            let arg = parts.dropFirst().first?.lowercased() ?? WeekHelper.weekId()
+            let rawArg = parts.dropFirst().first ?? WeekHelper.weekId()
+            let argLower = rawArg.lowercased()
+            let argUpper = rawArg.uppercased()
             let targetWeek: String
-            if arg == "prev" {
+            if argLower == "prev" {
                 targetWeek = WeekHelper.adjacentWeekId(from: engine.document.weekId, deltaWeeks: -1) ?? engine.document.weekId
-            } else if arg == "next" {
+            } else if argLower == "next" {
                 targetWeek = WeekHelper.adjacentWeekId(from: engine.document.weekId, deltaWeeks: 1) ?? engine.document.weekId
-            } else if arg == "current" || arg == "now" {
+            } else if argLower == "current" || argLower == "now" {
                 targetWeek = WeekHelper.weekId()
-            } else if WeekHelper.isValidWeekId(arg) {
-                targetWeek = arg.uppercased()
+            } else if WeekHelper.isValidWeekId(argUpper) {
+                targetWeek = argUpper
             } else {
-                flashStatus("invalid week: \(arg) (use prev, next, or YYYY-Www)")
+                flashStatus("invalid week: \(rawArg) (use prev, next, or YYYY-Www)")
                 return
             }
             saveFolds()
             let loaded = store.switchWeek(to: targetWeek)
+            foldStore.load()
             engine = ThunkEngine(document: loaded, foldedKeys: foldStore.foldedKeys(for: loaded.weekId))
+            isDirty = false
             colScrollTop.removeAll()
             wideColWindowStart = 0
             flashStatus("switched to \(loaded.weekId.lowercased())")
@@ -1750,41 +1870,12 @@ final class ThunkTUI {
             if carried.threads == 0 && carried.inboxItems == 0 {
                 flashStatus("nothing new to carry from \(sourceName.lowercased())")
             } else {
-                saveAtomic()
+                markDirtyAndSave()
                 flashStatus("carried \(carried.threads) threads, \(carried.inboxItems) inbox from \(sourceName.lowercased())")
             }
 
-        case "zoom":
-            engine.isZoomed.toggle()
-
-        case "undo":
-            if engine.undo() {
-                saveAtomic()
-                flashStatus("undo")
-            } else {
-                flashStatus("nothing to undo")
-            }
-
-        case "redo":
-            if engine.redo() {
-                saveAtomic()
-                flashStatus("redo")
-            } else {
-                flashStatus("nothing to redo")
-            }
-
-        case "inbox":
-            _ = engine.insertInboxCapture()
-            saveAtomic()
-            beginEdit(isNew: true)
-
-        case "new-thread":
-            _ = engine.createNewThread()
-            saveAtomic()
-            beginEdit(isNew: true)
-
         default:
-            flashStatus("unknown command: \(cmd)")
+            flashStatus("unknown command: \(cmd) (try week, carry, reload, q)")
         }
     }
 
@@ -1792,8 +1883,6 @@ final class ThunkTUI {
 
     private struct StyledLine {
         let content: String       // ANSI-16 styled text padded/clipped to targetWidth
-        let entryIndex: Int?      // nil = header, Int = entry index, -2 = empty placeholder
-        let isSelected: Bool
     }
 
     private func render() {
@@ -1804,13 +1893,13 @@ final class ThunkTUI {
         let isSingleCol = (cols < wideThreshold) || engine.isZoomed
 
         // Row 1: Top bar
-        frame += ANSI.moveTo(row: 1, col: 1) + renderTopBar(visColCount: visCols.count) + ANSI.clearEOL
+        frame += ANSI.moveTo(row: 1, col: 1) + ANSI.clearEOL + renderTopBar(visColCount: visCols.count)
 
         if isSingleCol {
             // Row 2: Horizontal thread tab strip
-            frame += ANSI.moveTo(row: 2, col: 1) + renderTabStrip(visCols: visCols) + ANSI.clearEOL
+            frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + renderTabStrip(visCols: visCols)
             // Row 3: Dim divider rule
-            frame += ANSI.moveTo(row: 3, col: 1) + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset + ANSI.clearEOL
+            frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset
 
             let viewportStartRow = 4
             let viewportHeight = max(1, rows - 4)
@@ -1818,7 +1907,7 @@ final class ThunkTUI {
             if visCols.isEmpty {
                 for r in 0..<viewportHeight {
                     let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + text + ANSI.clearEOL
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
                 }
             } else {
                 let colIdx = visCols.contains(engine.selection.colIndex) ? engine.selection.colIndex : visCols[0]
@@ -1839,7 +1928,7 @@ final class ThunkTUI {
                 for r in 0..<viewportHeight {
                     let lineIdx = scrollTop + r
                     let lineStr = lineIdx < rendered.lines.count ? rendered.lines[lineIdx].content : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + lineStr + ANSI.clearEOL
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + lineStr
                 }
 
                 if let cLoc = rendered.cursorLocal {
@@ -1855,11 +1944,11 @@ final class ThunkTUI {
             let viewportHeight = max(1, rows - 4)
 
             if visCols.isEmpty {
-                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.dim + "  no matches" + ANSI.reset + ANSI.clearEOL
-                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset + ANSI.clearEOL
+                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + ANSI.dim + "  no matches" + ANSI.reset
+                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset
                 for r in 0..<viewportHeight {
                     let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + text + ANSI.clearEOL
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
                 }
             } else {
                 let minColW = 28
@@ -1930,8 +2019,8 @@ final class ThunkTUI {
                     xOffset += pw
                 }
 
-                frame += ANSI.moveTo(row: 2, col: 1) + headerRowStr + ANSI.clearEOL
-                frame += ANSI.moveTo(row: 3, col: 1) + ruleRowStr + ANSI.clearEOL
+                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + headerRowStr
+                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ruleRowStr
 
                 // Rows 4..rows-1: Stitched multi-column body
                 for r in 0..<viewportHeight {
@@ -1949,14 +2038,14 @@ final class ThunkTUI {
                             rowStr += String(repeating: " ", count: pw)
                         }
                     }
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + rowStr + ANSI.clearEOL
+                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + rowStr
                 }
             }
         }
 
         // Bottom row: status / filter / command bar
         let bottom = renderBottomBar()
-        frame += ANSI.moveTo(row: rows, col: 1) + bottom.content + ANSI.clearEOL
+        frame += ANSI.moveTo(row: rows, col: 1) + ANSI.clearEOL + bottom.content
         if let barCol = bottom.cursorCol {
             cursorPos = (rows, min(cols, max(1, barCol + 1)))
         }
@@ -2180,7 +2269,7 @@ final class ThunkTUI {
             let hdrStart = lines.count
             let isSelected = isFocusedColumn && engine.selection.entryIndex == nil
             let hdr = renderWideColumnHeader(colIndex: colIndex, width: width, isFocusedColumn: isFocusedColumn)
-            lines.append(StyledLine(content: hdr.content, entryIndex: nil, isSelected: isSelected))
+            lines.append(StyledLine(content: hdr.content))
             if isSelected {
                 selectedRange = hdrStart..<lines.count
                 if let cCol = hdr.cursorCol {
@@ -2194,7 +2283,7 @@ final class ThunkTUI {
                 DisplayWidth.truncate("  press o to add item · a inbox", maxWidth: width),
                 to: width
             )
-            lines.append(StyledLine(content: "\(ANSI.dim)\(hint)\(ANSI.reset)", entryIndex: -2, isSelected: false))
+            lines.append(StyledLine(content: "\(ANSI.dim)\(hint)\(ANSI.reset)"))
             return (lines, selectedRange, cursorLocal)
         }
 
@@ -2261,7 +2350,7 @@ final class ThunkTUI {
                     let leadPlain = isFirst ? "\(markerPlain) \(indentPlain)\(stemPlain)" : "  \(indentPlain)  "
                     let foldPart = appendFold ? foldBadgePlain : ""
                     let styled = "\(ANSI.reverse)\(leadPlain)\(lineText)\(foldPart)\(pad)\(ANSI.reset)"
-                    lines.append(StyledLine(content: styled, entryIndex: eIdx, isSelected: true))
+                    lines.append(StyledLine(content: styled))
                 } else {
                     let indentStyled = String(repeating: "\(ANSI.dim)│ \(ANSI.reset)", count: cappedIndent)
                     let stemStyled: String
@@ -2293,7 +2382,7 @@ final class ThunkTUI {
                     }
 
                     let foldStyled = appendFold ? "\(ANSI.dim)\(foldBadgePlain)\(ANSI.reset)" : ""
-                    lines.append(StyledLine(content: "\(leadStyled)\(bodyStyled)\(foldStyled)\(pad)", entryIndex: eIdx, isSelected: isSelected))
+                    lines.append(StyledLine(content: "\(leadStyled)\(bodyStyled)\(foldStyled)\(pad)"))
                 }
             }
 
@@ -2365,9 +2454,14 @@ final class ThunkTUI {
             return (content, min(cols - 1, prefixW + min(budget, cursorOffset)))
 
         case .edit:
-            let hint = cols >= 70
-                ? "edit · enter commit+next · esc done · tab/s-tab indent"
-                : "edit · enter next · esc done · tab indent"
+            let hint: String
+            if oneShotCapture {
+                hint = cols >= 54 ? "capture · enter/esc save & exit · tab indent" : "capture · enter/esc save"
+            } else {
+                hint = cols >= 70
+                    ? "edit · enter commit+next · esc done · tab/s-tab indent"
+                    : "edit · enter next · esc done · tab indent"
+            }
             return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
 
         case .nav:
@@ -2384,8 +2478,8 @@ final class ThunkTUI {
                 return ("\(ANSI.yellow)\(msg)\(ANSI.reset)", nil)
             }
             let hint = cols >= 96
-                ? "h/l col  j/k row  i edit  o new  a inbox  s stem  tab fold  dd del  u undo  z zoom  / filter  : cmd  q quit"
-                : "hjkl nav · i edit · o new · a inbox · s stem · / : · q"
+                ? "h/l col  j/k row  i edit  o new  a inbox  s stem  tab fold  dd del  u undo  z zoom  / filter  : cmd  ? help  q quit"
+                : "hjkl · i edit · a inbox · tab fold · dd/u · ? · q"
             return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
         }
     }
@@ -2464,6 +2558,31 @@ func runTUISelfTests() -> [String] {
     let wrapped = DisplayWidth.wrap("alpha beta gamma delta epsilon", maxWidth: 12)
     check(wrapped.count >= 3, "Word wrap splits long string into multiple lines")
     check(wrapped.allSatisfy { $0.width <= 12 }, "Every wrapped segment respects maxWidth")
+
+    // 5. Paste sanitization (strips ESC/C0, converts tabs to spaces)
+    let dirtyPaste = "hello\u{1B}[31m\t\u{07}world\r\nnext"
+    check(sanitizePastedText(dirtyPaste, allowNewlines: true) == "hello[31m  world\nnext", "Paste sanitization strips ESC/C0 and converts tabs")
+    check(sanitizePastedText(dirtyPaste, allowNewlines: false) == "hello[31m  world next", "Header paste collapses newlines")
+
+    // 6. InputReader pipe tests (Alt-d swallowed, arrows & bracketed paste parsed cleanly)
+    var fds: [Int32] = [0, 0]
+    if pipe(&fds) == 0 {
+        let reader = InputReader(fd: fds[0])
+        let seq = "\u{1B}d\u{1B}[A\u{1B}[200~hi\u{07}there\u{1B}[201~q"
+        writeStringFD(fds[1], seq)
+        close(fds[1])
+        let e1 = reader.nextEvent(timeoutMs: 100)
+        let e2 = reader.nextEvent(timeoutMs: 100)
+        let e3 = reader.nextEvent(timeoutMs: 100)
+        let e4 = reader.nextEvent(timeoutMs: 100)
+        close(fds[0])
+        check(e1 == .timeout, "Alt-d must be swallowed as ignored event, got \(e1)")
+        check(e2 == .up, "CSI A parses as .up, got \(e2)")
+        check(e3 == .paste("hi\u{07}there"), "Bracketed paste captures payload cleanly, got \(e3)")
+        check(e4 == .char("q"), "Trailing char after paste parses cleanly, got \(e4)")
+    } else {
+        check(false, "Failed to open pipe for InputReader test")
+    }
 
     return failures
 }

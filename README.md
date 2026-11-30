@@ -1,6 +1,6 @@
 # thunk
 
-A zero-dependency native macOS scratchpad for unevaluated thoughts — the volatile working memory that sits underneath your team tracker, built in single-file Swift/AppKit over plain weekly Markdown files (`~/notes/scratch/YYYY-Www.md`).
+A zero-dependency native macOS & terminal scratchpad for unevaluated thoughts — the volatile working memory that sits underneath your team tracker, built in Swift/AppKit + pure POSIX termios over plain weekly Markdown files (`~/notes/scratch/YYYY-Www.md`), with colors, typography, and 5-state status signals driven directly by vendored [`tokens.swift`](tokens.swift) from [`1zeroone0/design`](https://github.com/1zeroone0/design).
 
 Each `##` heading is a ceramic column holding a collapsible outline tree; `inbox` stays pinned at column 0 for instant text or voice dictation, and every Monday opens a fresh file cleanly. Built on the **Studio Mineral** ceramic grammar and closed 5-state physical stems (`error` → `blocked` → `working` → `done` → `idle`) — shown across **Dusk**, **Day**, and **Blue Hour** (press `t` or click the phase chip to rotate):
 
@@ -29,12 +29,12 @@ The same binary also runs directly in any terminal — including narrow ~54-colu
 | Command | Mode |
 |---|---|
 | `thunk` / `thunk top [--week YYYY-Www]` | Full-screen alt-screen interactive TUI (single-column + thread tab strip `< 96` cols; multi-column board `>= 96` cols). Falls back to `ls --plain` when piped. |
-| `thunk capture` / `thunk -c` | Opens full-screen TUI directly in `edit` mode on a fresh timestamped `Inbox` bullet. |
+| `thunk capture [text...]` / `thunk -c` | Non-interactive quick-append to `Inbox` when given text or piped stdin (`thunk capture buy oat milk`); with no text, opens a one-shot interactive capture TUI that saves and exits on `Enter`. |
 | `thunk up [--week YYYY-Www]` | Compact inline ANSI-16 overview printed straight to scrollback for a 1-second glance. |
 | `thunk ls --json [--state ...] [--tag ...] [--week YYYY-Www]` | Structured JSON output for scripts and coding agents. |
 | `thunk ls --plain [--state ...] [--tag ...] [--week YYYY-Www]` | Clean plain-text Markdown output (zero ANSI escapes). |
 
-TUI mode never acquires the GUI daemon's instance lock: writes flush atomically and external changes reload automatically, so `thunk` in a terminal and `thunk --daemon` on macOS stay cleanly in sync. Supports SGR mouse-wheel scrolling, bracketed paste, UTF-8 word wrapping, and full keyboard parity (`hjkl`, `HJKL`, `>/<`, `Tab`/`Space`, `o`/`O`/`a`/`n`/`i`, `s`/`S`, `1`/`2`/`3`, `dd`/`Ctrl-d`, `u`/`Ctrl-r`, `z`, `/`, `:`, `q`).
+TUI mode never acquires the GUI daemon's instance lock: writes flush atomically (and read-only exits never clobber concurrent GUI edits), external changes reload automatically, and mouse capture stays off so native Rex mobile touch scroll and text selection work unhindered. Supports bracketed paste (sanitized), UTF-8 word wrapping, and full keyboard parity (`hjkl`, `HJKL`, `>/<`, `Tab`/`Space`, `o`/`O`/`a`/`n`/`i`, `s`/`S`, `1`/`2`/`3`, `dd`/`Ctrl-d`, `u`/`Ctrl-r`, `z`, `/`, `:`, `?`, `q`).
 
 ## AeroSpace bindings
 

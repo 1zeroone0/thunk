@@ -2,24 +2,23 @@ import AppKit
 import Foundation
 import notify
 
-// MARK: - Studio Mineral 3-Phase Palette (Dusk · Day · Blue hour) & Typography
+// MARK: - Studio Mineral 3-Phase Palette (Backed by vendored design/dist/tokens.swift) & Typography
 
 enum Phase: String, CaseIterable {
     case dusk     = "dusk"
     case day      = "day"
     case bluehour = "bluehour"
 
-    var label: String {
+    var palette: PhasePalette {
         switch self {
-        case .dusk:     return "Dusk"
-        case .day:      return "Day"
-        case .bluehour: return "Blue hour"
+        case .dusk:     return .dusk
+        case .day:      return .day
+        case .bluehour: return .bluehour
         }
     }
 
-    var isDark: Bool {
-        self != .day
-    }
+    var label: String { palette.label }
+    var isDark: Bool  { palette.isDark }
 
     var next: Phase {
         switch self {
@@ -44,25 +43,10 @@ enum Phase: String, CaseIterable {
 }
 
 struct PhaseTokens {
-    let phase: Phase
-    let isDark: Bool
-    let canvas: NSColor
-    let surface: NSColor
-    let surfaceSubtle: NSColor
-    let surfaceRaised: NSColor
+    let base: PhasePalette
     let wellBg: NSColor
     let rowActive: NSColor
     let hover: NSColor
-    let content: NSColor
-    let contentSec: NSColor
-    let meta: NSColor
-    let strokeSubtle: NSColor
-    let stroke: NSColor
-    let accent: NSColor
-    let danger: NSColor
-    let warning: NSColor
-    let success: NSColor
-    let info: NSColor
     let ceramicSheen: NSColor
     let studioGlow: NSColor
     let shadowColor: NSColor
@@ -72,55 +56,50 @@ struct PhaseTokens {
     let warningWash: NSColor
     let successWash: NSColor
     let infoWash: NSColor
+
+    var isDark: Bool { base.isDark }
+    var canvas: NSColor { base.canvas.nsColor }
+    var surface: NSColor { base.surface.nsColor }
+    var surfaceSubtle: NSColor { base.surfaceSubtle.nsColor }
+    var surfaceRaised: NSColor { base.surfaceRaised.nsColor }
+    var content: NSColor { base.content.nsColor }
+    var contentSec: NSColor { base.contentSec.nsColor }
+    var meta: NSColor { base.meta.nsColor }
+    var strokeSubtle: NSColor { base.strokeSubtle.nsColor }
+    var stroke: NSColor { base.stroke.nsColor }
+    var accent: NSColor { base.accent.nsColor }
+    var danger: NSColor { base.danger.nsColor }
+    var warning: NSColor { base.warning.nsColor }
+    var success: NSColor { base.success.nsColor }
+    var info: NSColor { base.info.nsColor }
+
+    static func derive(from p: PhasePalette) -> PhaseTokens {
+        // Derived ceramic wells/washes/sheen matching design/scripts/build-tokens.mjs
+        let black = NSColor(srgbRed: 0.05, green: 0.047, blue: 0.043, alpha: 1.0)
+        let wellBg = p.canvas.nsColor.blended(withFraction: p.isDark ? 0.16 : 0.075, of: black) ?? p.canvas.nsColor
+        let rowActive = p.surfaceRaised.nsColor.blended(withFraction: p.isDark ? 0.06 : 0.05, of: p.content.nsColor) ?? p.surfaceRaised.nsColor
+        return PhaseTokens(
+            base: p,
+            wellBg: wellBg,
+            rowActive: rowActive,
+            hover: p.content.nsColor(alpha: 0.055),
+            ceramicSheen: (p.isDark ? p.content : p.surfaceRaised).nsColor(alpha: p.isDark ? 0.065 : 0.85),
+            studioGlow: p.accent.nsColor(alpha: p.isDark ? 0.14 : 0.11),
+            shadowColor: (p.isDark ? black : p.content.nsColor).withAlphaComponent(p.isDark ? 0.35 : 0.10),
+            wellShadow: (p.isDark ? black : p.content.nsColor).withAlphaComponent(p.isDark ? 0.45 : 0.14),
+            accentWash: p.accent.nsColor(alpha: p.isDark ? 0.16 : 0.14),
+            dangerWash: p.danger.nsColor(alpha: p.isDark ? 0.13 : 0.10),
+            warningWash: p.warning.nsColor(alpha: p.isDark ? 0.12 : 0.11),
+            successWash: p.success.nsColor(alpha: p.isDark ? 0.14 : 0.11),
+            infoWash: p.info.nsColor(alpha: p.isDark ? 0.14 : 0.11)
+        )
+    }
 }
 
 enum Palette {
-    static func hex(_ value: UInt32, alpha: CGFloat = 1.0) -> NSColor {
-        let r = CGFloat((value >> 16) & 0xFF) / 255.0
-        let g = CGFloat((value >> 8) & 0xFF) / 255.0
-        let b = CGFloat(value & 0xFF) / 255.0
-        return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
-    }
-
-    // Calibrated W3C DTCG 2025.10 Studio Mineral tokens (from design/dist/tokens.css)
-    static let duskTokens = PhaseTokens(
-        phase: .dusk, isDark: true,
-        canvas: hex(0x14100e), surface: hex(0x181310), surfaceSubtle: hex(0x1d1714), surfaceRaised: hex(0x231c18),
-        wellBg: hex(0x110e0d), rowActive: hex(0x2b231e), hover: hex(0xede8df, alpha: 0.055),
-        content: hex(0xede8df), contentSec: hex(0xb9afa2), meta: hex(0x988d7f),
-        strokeSubtle: hex(0x2a221d), stroke: hex(0x392e27),
-        accent: hex(0xbe4a28), danger: hex(0xc44a2a), warning: hex(0xb87d1c), success: hex(0x55873e), info: hex(0x3e76a0),
-        ceramicSheen: hex(0xede8df, alpha: 0.065), studioGlow: hex(0xbe4a28, alpha: 0.14),
-        shadowColor: hex(0x0d0c0b, alpha: 0.34), wellShadow: hex(0x0d0c0b, alpha: 0.44),
-        accentWash: hex(0xbe4a28, alpha: 0.16), dangerWash: hex(0xc44a2a, alpha: 0.13),
-        warningWash: hex(0xb87d1c, alpha: 0.12), successWash: hex(0x55873e, alpha: 0.14), infoWash: hex(0x3e76a0, alpha: 0.14)
-    )
-
-    static let dayTokens = PhaseTokens(
-        phase: .day, isDark: false,
-        canvas: hex(0xe9dcc7), surface: hex(0xf1e6d4), surfaceSubtle: hex(0xe2d3bc), surfaceRaised: hex(0xf7efe0),
-        wellBg: hex(0xd9c9b1), rowActive: hex(0xebe0cc), hover: hex(0x1e1a16, alpha: 0.055),
-        content: hex(0x1e1a16), contentSec: hex(0x50463c), meta: hex(0x63574a),
-        strokeSubtle: hex(0xd7c7ae), stroke: hex(0xc3b095),
-        accent: hex(0x965f0b), danger: hex(0x8f2812), warning: hex(0x915c0a), success: hex(0x36541c), info: hex(0x1f4d6e),
-        ceramicSheen: hex(0xf7efe0, alpha: 0.85), studioGlow: hex(0x965f0b, alpha: 0.11),
-        shadowColor: hex(0x1e1a16, alpha: 0.10), wellShadow: hex(0x1e1a16, alpha: 0.14),
-        accentWash: hex(0x965f0b, alpha: 0.14), dangerWash: hex(0x8f2812, alpha: 0.10),
-        warningWash: hex(0x915c0a, alpha: 0.11), successWash: hex(0x36541c, alpha: 0.11), infoWash: hex(0x1f4d6e, alpha: 0.11)
-    )
-
-    static let bluehourTokens = PhaseTokens(
-        phase: .bluehour, isDark: true,
-        canvas: hex(0x0a1216), surface: hex(0x0e171c), surfaceSubtle: hex(0x132027), surfaceRaised: hex(0x192a33),
-        wellBg: hex(0x0a1013), rowActive: hex(0x203540), hover: hex(0xe8eeec, alpha: 0.055),
-        content: hex(0xe8eeec), contentSec: hex(0xaac0c6), meta: hex(0x88a2aa),
-        strokeSubtle: hex(0x1d2f39), stroke: hex(0x29404d),
-        accent: hex(0x3f77a1), danger: hex(0xc44a2c), warning: hex(0xb37d1b), success: hex(0x4d804c), info: hex(0x417ca6),
-        ceramicSheen: hex(0xe8eeec, alpha: 0.065), studioGlow: hex(0x3f77a1, alpha: 0.15),
-        shadowColor: hex(0x090d0e, alpha: 0.36), wellShadow: hex(0x090d0e, alpha: 0.46),
-        accentWash: hex(0x3f77a1, alpha: 0.17), dangerWash: hex(0xc44a2c, alpha: 0.13),
-        warningWash: hex(0xb37d1b, alpha: 0.12), successWash: hex(0x4d804c, alpha: 0.14), infoWash: hex(0x417ca6, alpha: 0.14)
-    )
+    static let duskTokens     = PhaseTokens.derive(from: .dusk)
+    static let dayTokens      = PhaseTokens.derive(from: .day)
+    static let bluehourTokens = PhaseTokens.derive(from: .bluehour)
 
     static var currentPhase: Phase = .dusk
 
@@ -170,47 +149,47 @@ enum Typography {
     }
 
     static let brandWordmark = pickFont(
-        names: ["Instrument Sans Medium", "InstrumentSans-Medium", "Instrument Sans SemiBold", "Inter Medium"],
+        names: ["\(DesignTokens.fontDisplay) Medium", "InstrumentSans-Medium", "\(DesignTokens.fontDisplay) SemiBold", "\(DesignTokens.fontUI) Medium"],
         size: 17.5,
         fallback: .systemFont(ofSize: 17.5, weight: .semibold)
     )
     static let uiRegular = pickFont(
-        names: ["Inter", "Inter-Regular", "Instrument Sans", "InstrumentSans-Regular"],
+        names: [DesignTokens.fontUI, "Inter-Regular", DesignTokens.fontDisplay, "InstrumentSans-Regular"],
         size: 13.8,
         fallback: .systemFont(ofSize: 13.8, weight: .regular)
     )
     static let uiMedium = pickFont(
-        names: ["Inter Medium", "Inter-Medium", "Instrument Sans Medium", "InstrumentSans-Medium"],
+        names: ["\(DesignTokens.fontUI) Medium", "Inter-Medium", "\(DesignTokens.fontDisplay) Medium", "InstrumentSans-Medium"],
         size: 13.8,
         fallback: .systemFont(ofSize: 13.8, weight: .medium)
     )
     static let columnTitle = pickFont(
-        names: ["Instrument Sans SemiBold", "InstrumentSans-SemiBold", "Instrument Sans Medium", "Inter SemiBold"],
+        names: ["\(DesignTokens.fontDisplay) SemiBold", "InstrumentSans-SemiBold", "\(DesignTokens.fontDisplay) Medium", "\(DesignTokens.fontUI) SemiBold"],
         size: 16.5,
         fallback: .systemFont(ofSize: 16.5, weight: .semibold)
     )
     static let monoTiny = pickFont(
-        names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
+        names: ["CommitMono-Regular", DesignTokens.fontMono, "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
         size: 10.8,
         fallback: .monospacedSystemFont(ofSize: 10.8, weight: .regular)
     )
     static let monoSmall = pickFont(
-        names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
+        names: ["CommitMono-Regular", DesignTokens.fontMono, "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
         size: 11.5,
         fallback: .monospacedSystemFont(ofSize: 11.5, weight: .regular)
     )
     static let monoMedium = pickFont(
-        names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
+        names: ["CommitMono-Regular", DesignTokens.fontMono, "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
         size: 12.5,
         fallback: .monospacedSystemFont(ofSize: 12.5, weight: .regular)
     )
     static let monoStem = pickFont(
-        names: ["CommitMono-Regular", "Commit Mono", "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
+        names: ["CommitMono-Regular", DesignTokens.fontMono, "FiraCodeNerdFontMono-Regular", "FiraCodeNerdFont-Regular"],
         size: 13.5,
         fallback: .monospacedSystemFont(ofSize: 13.5, weight: .medium)
     )
     static let railLabel = pickFont(
-        names: ["Instrument Sans Medium", "InstrumentSans-Medium", "Inter Medium", "Inter-Medium"],
+        names: ["\(DesignTokens.fontDisplay) Medium", "InstrumentSans-Medium", "\(DesignTokens.fontUI) Medium", "Inter-Medium"],
         size: 12.0,
         fallback: .systemFont(ofSize: 12.0, weight: .medium)
     )
@@ -298,7 +277,7 @@ enum MineralDraw {
 
 // MARK: - Domain Model (Shared Backing File Contract)
 
-enum Stem: String, CaseIterable, Equatable {
+enum Stem: String, CaseIterable, Equatable, DomainProjection {
     case error   = "┆"
     case blocked = "┃"
     case working = "╵"
@@ -307,14 +286,20 @@ enum Stem: String, CaseIterable, Equatable {
 
     static let cycleOrder: [Stem] = [.idle, .working, .blocked, .error, .done]
 
-    var color: NSColor {
+    var signal: StatusSignal {
         switch self {
-        case .error:   return Palette.stemError
-        case .blocked: return Palette.stemBlocked
-        case .working: return Palette.stemWorking
-        case .done:    return Palette.stemDone
-        case .idle:    return Palette.stemIdle
+        case .error:   return .error
+        case .blocked: return .blocked(nil)
+        case .working: return .working
+        case .done:    return .done
+        case .idle:    return .idle
         }
+    }
+
+    var displayLabel: String { signal.label }
+
+    var color: NSColor {
+        Palette.active.base.color(for: signal).nsColor
     }
 
     var next: Stem {
@@ -4132,7 +4117,7 @@ enum ThunkMain {
             case "top", "--tui":
                 exit(runTUIMain(rest, startInCapture: false))
             case "capture", "-c":
-                exit(runTUIMain(rest, startInCapture: true))
+                exit(runCLICapture(rest))
             default:
                 if first.hasPrefix("--week") || first == "-w" {
                     if isatty(STDOUT_FILENO) != 0 && isatty(STDIN_FILENO) != 0 {
