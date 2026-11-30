@@ -1,21 +1,23 @@
 import Darwin
 import Foundation
 
-// MARK: - Host-Respecting ANSI-16 Palette & Escapes (Zero 24-bit RGB, Zero Cell Backgrounds)
+// MARK: - Host-Respecting ANSI-16 Palette & Escapes (Delegated to tokens.swift / TUIGrammar)
 
 enum ANSI {
-    static let reset       = "\u{1B}[0m"
-    static let bold        = "\u{1B}[1m"
-    static let dim         = "\u{1B}[2m"
-    static let underline   = "\u{1B}[4m"
-    static let reverse     = "\u{1B}[7m"
+    static let reset       = TUIGrammar.reset
+    static let bold        = TUIGrammar.bold
+    static let dim         = TUIGrammar.dim
+    static let underline   = TUIGrammar.underline
+    static let activeTab   = TUIGrammar.activeTab
+    static let reverse     = TUIGrammar.reverse
+    static let accent      = TUIGrammar.accent
 
-    // Standard ANSI-16 semantic foregrounds matching Design Grammar §4
-    static let red         = "\u{1B}[31m" // ANSI 1 — error (┆)
-    static let green       = "\u{1B}[32m" // ANSI 2 — done  (•)
-    static let yellow      = "\u{1B}[33m" // ANSI 3 — blocked (┃)
-    static let blue        = "\u{1B}[34m" // ANSI 4 — working (╵)
-    static let brightBlack = "\u{1B}[90m" // ANSI 8 — idle (◦)
+    // Standard ANSI-16 semantic foregrounds from StatusSignal (spec/tui-grammar.md)
+    static let red         = StatusSignal.error.ansiForegroundSGR
+    static let green       = StatusSignal.done.ansiForegroundSGR
+    static let yellow      = StatusSignal.blocked(nil).ansiForegroundSGR
+    static let blue        = StatusSignal.working.ansiForegroundSGR
+    static let brightBlack = StatusSignal.idle.ansiForegroundSGR
 
     // Screen / cursor / input mode controls
     static let clearScreen  = "\u{1B}[2J\u{1B}[H"
@@ -26,8 +28,6 @@ enum ANSI {
     static let exitAlt      = "\u{1B}[?1049l"
     static let enablePaste  = "\u{1B}[?2004h"
     static let disablePaste = "\u{1B}[?2004l"
-    static let enableMouse  = "\u{1B}[?1000h\u{1B}[?1006h"
-    static let disableMouse = "\u{1B}[?1006l\u{1B}[?1000l"
 
     static func moveTo(row: Int, col: Int) -> String {
         "\u{1B}[\(max(1, row));\(max(1, col))H"
@@ -44,6 +44,7 @@ enum ANSI {
 extension Stem {
     var stateName: String { signal.key }
     var ansiColor: String { signal.ansiForegroundSGR }
+    var ansiSelected: String { signal.ansiSelectedSGR }
 
     static func parseStateName(_ raw: String) -> Stem? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -1128,7 +1129,20 @@ func formatCLIUp(
         out.append(leftHeader)
     }
 
-    out.append(c(ANSI.dim, String(repeating: "─", count: min(width, 72))))
+    let barWidth = min(width, 72)
+    var signalCounts: [StatusSignal: Int] = [:]
+    for (st, n) in counts where n > 0 {
+        signalCounts[st.signal] = n
+    }
+    let segments = TUIGrammar.ledgerSegments(counts: signalCounts, width: barWidth)
+    if segments.isEmpty {
+        out.append(c(ANSI.dim, String(repeating: String(TUIGrammar.hairline), count: barWidth)))
+    } else {
+        let barStr = segments.map { seg in
+            c(seg.signal.ansiForegroundSGR, String(repeating: String(seg.signal.tuiBar), count: seg.width))
+        }.joined(separator: " ")
+        out.append(barStr)
+    }
 
     for colIdx in document.columns.indices {
         let col = document.columns[colIdx]
@@ -1225,10 +1239,11 @@ final class ThunkTUI {
     private var barChars: [Character] = []
     private var barCursor: Int = 0
 
-    // Transient status message & pending delete timeout
+    // Transient status message, overlays & pending delete timeout
     private var statusText: String? = nil
     private var statusExpiry: Date? = nil
     private var pendingDeleteExpiry: Date? = nil
+    private var helpOpen: Bool = false
     private var lastExternalCheck: Date = Date()
     private var isDirty: Bool = false
     private let startInCapture: Bool
@@ -1238,7 +1253,7 @@ final class ThunkTUI {
     private var colScrollTop: [Int: Int] = [:]
     private var wideColWindowStart: Int = 0
 
-    private let wideThreshold = 96
+    private let wideThreshold = TUIGrammar.wideBreakpoint
 
     init(weekId: String, startInCapture: Bool) {
         self.store = ScratchFileStore(weekId: weekId)
@@ -1417,6 +1432,13 @@ final class ThunkTUI {
             return
         }
 
+        if helpOpen {
+            if ev == .escape || ev == .char("?") || ev == .char("q") {
+                helpOpen = false
+            }
+            return
+        }
+
         // Esc unwind ladder (never accidentally quits SSH on stray Esc)
         if ev == .escape {
             if engine.pendingDeleteKey {
@@ -1531,7 +1553,7 @@ final class ThunkTUI {
         case .char("z"):
             engine.isZoomed.toggle()
         case .char("?"):
-            flashStatus("HJKL move · <> indent · tab fold · s stem · 123 tag · dd del · u undo · :week", duration: 5.0)
+            helpOpen.toggle()
         case .char("/"):
             engine.mode = .filter
             barChars = Array(engine.filterQuery)
@@ -1885,165 +1907,267 @@ final class ThunkTUI {
         let content: String       // ANSI-16 styled text padded/clipped to targetWidth
     }
 
+    private func signalCounts() -> [StatusSignal: Int] {
+        var counts: [StatusSignal: Int] = [:]
+        for col in engine.document.columns {
+            counts[col.stem.signal, default: 0] += 1
+            for entry in col.entries {
+                if case .item(let b) = entry, let st = b.stem {
+                    counts[st.signal, default: 0] += 1
+                }
+            }
+        }
+        return counts
+    }
+
+    private func renderLedgerRows() -> (bar: String, summary: String) {
+        let counts = signalCounts()
+        let isNarrow = cols <= TUIGrammar.narrowBreakpoint
+        let segments = TUIGrammar.ledgerSegments(counts: counts, width: cols)
+
+        let bar: String
+        if segments.isEmpty {
+            bar = "\(ANSI.dim)\(String(repeating: "·", count: cols))\(ANSI.reset)"
+        } else {
+            bar = segments.map { seg in
+                let glyph = String(repeating: String(seg.signal.tuiBar), count: seg.width)
+                return "\(seg.signal.ansiForegroundSGR)\(glyph)\(ANSI.reset)"
+            }.joined(separator: " ")
+        }
+
+        // Right-aligned compact view hint on ledger summary line
+        let rightPlain = isNarrow ? "[z]" : (engine.isZoomed ? "[z] split" : "[z] zoom")
+        let rightStyled = engine.isZoomed ? "\(ANSI.accent)\(rightPlain)\(ANSI.reset)" : "\(ANSI.dim)\(rightPlain)\(ANSI.reset)"
+        let rightW = DisplayWidth.width(of: rightPlain)
+        let leftBudget = max(0, cols - rightW - 2)
+
+        let activeSignals = StatusSignal.canonicalOrder.compactMap { sig -> (StatusSignal, Int)? in
+            let n = counts[sig] ?? 0
+            return n > 0 ? (sig, n) : nil
+        }
+
+        var leftStyled = ""
+        var leftW = 0
+        if activeSignals.isEmpty {
+            let txt = DisplayWidth.truncate("0 items · all clear", maxWidth: leftBudget)
+            leftStyled = "\(ANSI.dim)\(txt)\(ANSI.reset)"
+            leftW = DisplayWidth.width(of: txt)
+        } else {
+            let fullPlain = activeSignals.map { "\($0.0.key) \($0.1)" }.joined(separator: " · ")
+            let useWords = !isNarrow && DisplayWidth.width(of: fullPlain) <= leftBudget
+            for (idx, (sig, n)) in activeSignals.enumerated() {
+                let sep = idx > 0 ? " · " : ""
+                let chip = useWords ? "\(sig.key) \(n)" : "\(sig.tuiStem) \(n)"
+                let addW = DisplayWidth.width(of: sep) + DisplayWidth.width(of: chip)
+                if leftW + addW > leftBudget { break }
+                if !sep.isEmpty {
+                    leftStyled += "\(ANSI.dim)\(sep)\(ANSI.reset)"
+                }
+                let color = (sig == .idle) ? ANSI.dim : sig.ansiForegroundSGR
+                leftStyled += "\(color)\(chip)\(ANSI.reset)"
+                leftW += addW
+            }
+        }
+
+        let gap = max(1, cols - leftW - rightW)
+        let summary = leftStyled + String(repeating: " ", count: gap) + rightStyled
+        return (bar, summary)
+    }
+
     private func render() {
         var frame = ANSI.hideCursor
         var cursorPos: (row: Int, col: Int)? = nil
 
         let visCols = engine.visibleColumnIndices()
         let isSingleCol = (cols < wideThreshold) || engine.isZoomed
+        let hairline = String(repeating: String(TUIGrammar.hairline), count: cols)
 
-        // Row 1: Top bar
+        // Row 1: Calm lowercase top bar
         frame += ANSI.moveTo(row: 1, col: 1) + ANSI.clearEOL + renderTopBar(visColCount: visCols.count)
+        // Row 2: Top hairline
+        frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + ANSI.dim + hairline + ANSI.reset
 
-        if isSingleCol {
-            // Row 2: Horizontal thread tab strip
-            frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + renderTabStrip(visCols: visCols)
-            // Row 3: Dim divider rule
-            frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset
+        let footerHairlineRow = max(3, rows - 1)
+        var footerHairlineStr = "\(ANSI.dim)\(hairline)\(ANSI.reset)"
 
-            let viewportStartRow = 4
-            let viewportHeight = max(1, rows - 4)
-
-            if visCols.isEmpty {
-                for r in 0..<viewportHeight {
-                    let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
-                }
-            } else {
-                let colIdx = visCols.contains(engine.selection.colIndex) ? engine.selection.colIndex : visCols[0]
-                let rendered = renderColumnLines(
-                    colIndex: colIdx,
-                    width: cols,
-                    isFocusedColumn: true,
-                    includeHeader: true
-                )
-                let scrollTop = adjustScrollTop(
-                    colIndex: colIdx,
-                    lines: rendered.lines,
-                    selectedLineRange: rendered.selectedRange,
-                    cursorLine: rendered.cursorLocal?.line,
-                    viewportHeight: viewportHeight
-                )
-
-                for r in 0..<viewportHeight {
-                    let lineIdx = scrollTop + r
-                    let lineStr = lineIdx < rendered.lines.count ? rendered.lines[lineIdx].content : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + lineStr
-                }
-
-                if let cLoc = rendered.cursorLocal {
-                    let screenRow = viewportStartRow + (cLoc.line - scrollTop)
-                    if screenRow >= viewportStartRow && screenRow < viewportStartRow + viewportHeight {
-                        cursorPos = (screenRow, min(cols, max(1, cLoc.col + 1)))
-                    }
-                }
-            }
+        if helpOpen {
+            frame += renderHelpOverlay(startRow: 3, endRow: footerHairlineRow - 1)
         } else {
-            // Wide multi-column Board of Trees (cols >= 96 and not zoomed)
-            let viewportStartRow = 4
-            let viewportHeight = max(1, rows - 4)
+            let showLedger = rows >= 14
+            var nextRow = 3
+            if showLedger {
+                let ledger = renderLedgerRows()
+                frame += ANSI.moveTo(row: nextRow, col: 1) + ANSI.clearEOL + ledger.bar
+                frame += ANSI.moveTo(row: nextRow + 1, col: 1) + ANSI.clearEOL + ledger.summary
+                nextRow += 2
+            }
 
-            if visCols.isEmpty {
-                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + ANSI.dim + "  no matches" + ANSI.reset
-                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ANSI.dim + String(repeating: "─", count: cols) + ANSI.reset
-                for r in 0..<viewportHeight {
-                    let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
-                }
-            } else {
-                let minColW = 28
-                let maxPanes = max(1, min(visCols.count, (cols + 1) / (minColW + 1)))
-                let focusedPos = visCols.firstIndex(of: engine.selection.colIndex) ?? 0
-                if focusedPos < wideColWindowStart {
-                    wideColWindowStart = focusedPos
-                } else if focusedPos >= wideColWindowStart + maxPanes {
-                    wideColWindowStart = focusedPos - maxPanes + 1
-                }
-                wideColWindowStart = max(0, min(wideColWindowStart, max(0, visCols.count - maxPanes)))
+            if isSingleCol {
+                // Thread tab strip (bold + underline active tab, dim inactive — no inverted boxes)
+                frame += ANSI.moveTo(row: nextRow, col: 1) + ANSI.clearEOL + renderTabStrip(visCols: visCols)
+                frame += ANSI.moveTo(row: nextRow + 1, col: 1) + ANSI.clearEOL + ANSI.dim + hairline + ANSI.reset
 
-                let paneCols = Array(visCols[wideColWindowStart..<min(visCols.count, wideColWindowStart + maxPanes)])
-                let sepCount = max(0, paneCols.count - 1)
-                let availTotal = max(paneCols.count, cols - sepCount)
-                let baseW = availTotal / paneCols.count
-                let remW = availTotal % paneCols.count
+                let viewportStartRow = nextRow + 2
+                let viewportHeight = max(1, footerHairlineRow - viewportStartRow)
 
-                var paneWidths: [Int] = []
-                for idx in paneCols.indices {
-                    paneWidths.append(baseW + (idx < remW ? 1 : 0))
-                }
-
-                // Row 2: Column Headers side-by-side
-                var headerRowStr = ""
-                var ruleRowStr = ""
-                var xOffset = 0
-                var paneBodies: [([StyledLine], Int)] = []
-
-                for (pIdx, colIdx) in paneCols.enumerated() {
-                    let pw = paneWidths[pIdx]
-                    let isFocusedCol = (colIdx == engine.selection.colIndex)
-                    if pIdx > 0 {
-                        headerRowStr += "\(ANSI.dim)│\(ANSI.reset)"
-                        ruleRowStr += "\(ANSI.dim)┼\(ANSI.reset)"
-                        xOffset += 1
+                if visCols.isEmpty {
+                    for r in 0..<viewportHeight {
+                        let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
+                        frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
                     }
-
-                    let hdr = renderWideColumnHeader(colIndex: colIdx, width: pw, isFocusedColumn: isFocusedCol)
-                    headerRowStr += hdr.content
-                    if let hdrCursorCol = hdr.cursorCol {
-                        cursorPos = (2, min(cols, xOffset + hdrCursorCol + 1))
-                    }
-                    ruleRowStr += "\(ANSI.dim)\(String(repeating: "─", count: pw))\(ANSI.reset)"
-
-                    let body = renderColumnLines(
+                } else {
+                    let colIdx = visCols.contains(engine.selection.colIndex) ? engine.selection.colIndex : visCols[0]
+                    let rendered = renderColumnLines(
                         colIndex: colIdx,
-                        width: pw,
-                        isFocusedColumn: isFocusedCol,
-                        includeHeader: false
+                        width: cols,
+                        isFocusedColumn: true,
+                        includeHeader: true
                     )
                     let scrollTop = adjustScrollTop(
                         colIndex: colIdx,
-                        lines: body.lines,
-                        selectedLineRange: body.selectedRange,
-                        cursorLine: body.cursorLocal?.line,
+                        lines: rendered.lines,
+                        selectedLineRange: rendered.selectedRange,
+                        cursorLine: rendered.cursorLocal?.line,
                         viewportHeight: viewportHeight
                     )
-                    paneBodies.append((body.lines, scrollTop))
 
-                    if isFocusedCol, let cLoc = body.cursorLocal {
+                    for r in 0..<viewportHeight {
+                        let lineIdx = scrollTop + r
+                        let lineStr = lineIdx < rendered.lines.count ? rendered.lines[lineIdx].content : ""
+                        frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + lineStr
+                    }
+
+                    if let cLoc = rendered.cursorLocal {
                         let screenRow = viewportStartRow + (cLoc.line - scrollTop)
                         if screenRow >= viewportStartRow && screenRow < viewportStartRow + viewportHeight {
-                            cursorPos = (screenRow, min(cols, xOffset + cLoc.col + 1))
+                            cursorPos = (screenRow, min(cols, max(1, cLoc.col + 1)))
                         }
                     }
-
-                    xOffset += pw
                 }
+            } else {
+                // Wide multi-column Board of Trees (cols >= 96 and not zoomed)
+                // Clean hairline with `┬` tees on top, `│` between panes, `┴` tees on footer hairline (no `┼` grid)
+                let topRuleRow = nextRow
+                let headerRow = nextRow + 1
+                let viewportStartRow = nextRow + 2
+                let viewportHeight = max(1, footerHairlineRow - viewportStartRow)
 
-                frame += ANSI.moveTo(row: 2, col: 1) + ANSI.clearEOL + headerRowStr
-                frame += ANSI.moveTo(row: 3, col: 1) + ANSI.clearEOL + ruleRowStr
-
-                // Rows 4..rows-1: Stitched multi-column body
-                for r in 0..<viewportHeight {
-                    var rowStr = ""
-                    for pIdx in paneCols.indices {
-                        let pw = paneWidths[pIdx]
-                        if pIdx > 0 {
-                            rowStr += "\(ANSI.dim)│\(ANSI.reset)"
-                        }
-                        let (lines, scrollTop) = paneBodies[pIdx]
-                        let idx = scrollTop + r
-                        if idx < lines.count {
-                            rowStr += lines[idx].content
-                        } else {
-                            rowStr += String(repeating: " ", count: pw)
-                        }
+                if visCols.isEmpty {
+                    frame += ANSI.moveTo(row: topRuleRow, col: 1) + ANSI.clearEOL + ANSI.dim + hairline + ANSI.reset
+                    frame += ANSI.moveTo(row: headerRow, col: 1) + ANSI.clearEOL + ANSI.dim + "  no matches" + ANSI.reset
+                    for r in 0..<viewportHeight {
+                        let text = r == 1 ? "\(ANSI.dim)  no matching threads (esc to clear filter)\(ANSI.reset)" : ""
+                        frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + text
                     }
-                    frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + rowStr
+                } else {
+                    let minColW = 28
+                    let maxPanes = max(1, min(visCols.count, (cols + 1) / (minColW + 1)))
+                    let focusedPos = visCols.firstIndex(of: engine.selection.colIndex) ?? 0
+                    if focusedPos < wideColWindowStart {
+                        wideColWindowStart = focusedPos
+                    } else if focusedPos >= wideColWindowStart + maxPanes {
+                        wideColWindowStart = focusedPos - maxPanes + 1
+                    }
+                    wideColWindowStart = max(0, min(wideColWindowStart, max(0, visCols.count - maxPanes)))
+
+                    let paneCols = Array(visCols[wideColWindowStart..<min(visCols.count, wideColWindowStart + maxPanes)])
+                    let sepCount = max(0, paneCols.count - 1)
+                    let availTotal = max(paneCols.count, cols - sepCount)
+                    let baseW = availTotal / paneCols.count
+                    let remW = availTotal % paneCols.count
+
+                    var paneWidths: [Int] = []
+                    for idx in paneCols.indices {
+                        paneWidths.append(baseW + (idx < remW ? 1 : 0))
+                    }
+
+                    var topTeeRule = ""
+                    var bottomTeeRule = ""
+                    var headerRowStr = ""
+                    var xOffset = 0
+                    var paneBodies: [([StyledLine], Int)] = []
+
+                    for (pIdx, colIdx) in paneCols.enumerated() {
+                        let pw = paneWidths[pIdx]
+                        let isFocusedCol = (colIdx == engine.selection.colIndex)
+                        if pIdx > 0 {
+                            topTeeRule += "\(ANSI.dim)\(TUIGrammar.teeDown)\(ANSI.reset)"
+                            bottomTeeRule += "\(ANSI.dim)\(TUIGrammar.teeUp)\(ANSI.reset)"
+                            headerRowStr += "\(ANSI.dim)\(TUIGrammar.vrule)\(ANSI.reset)"
+                            xOffset += 1
+                        }
+
+                        topTeeRule += "\(ANSI.dim)\(String(repeating: String(TUIGrammar.hairline), count: pw))\(ANSI.reset)"
+                        bottomTeeRule += "\(ANSI.dim)\(String(repeating: String(TUIGrammar.hairline), count: pw))\(ANSI.reset)"
+
+                        // 1-cell breathing space inside non-first panes
+                        let innerPadL = pIdx > 0 ? 1 : 0
+                        let innerPadR = pIdx < paneCols.count - 1 ? 1 : 0
+                        let innerW = max(10, pw - innerPadL - innerPadR)
+                        let padL = String(repeating: " ", count: innerPadL)
+                        let padR = String(repeating: " ", count: innerPadR)
+
+                        let hdr = renderWideColumnHeader(colIndex: colIdx, width: innerW, isFocusedColumn: isFocusedCol)
+                        headerRowStr += padL + hdr.content + padR
+                        if let hdrCursorCol = hdr.cursorCol {
+                            cursorPos = (headerRow, min(cols, xOffset + innerPadL + hdrCursorCol + 1))
+                        }
+
+                        let body = renderColumnLines(
+                            colIndex: colIdx,
+                            width: innerW,
+                            isFocusedColumn: isFocusedCol,
+                            includeHeader: false
+                        )
+                        let scrollTop = adjustScrollTop(
+                            colIndex: colIdx,
+                            lines: body.lines,
+                            selectedLineRange: body.selectedRange,
+                            cursorLine: body.cursorLocal?.line,
+                            viewportHeight: viewportHeight
+                        )
+                        let paddedLines = body.lines.map { StyledLine(content: padL + $0.content + padR) }
+                        paneBodies.append((paddedLines, scrollTop))
+
+                        if isFocusedCol, let cLoc = body.cursorLocal {
+                            let screenRow = viewportStartRow + (cLoc.line - scrollTop)
+                            if screenRow >= viewportStartRow && screenRow < viewportStartRow + viewportHeight {
+                                cursorPos = (screenRow, min(cols, xOffset + innerPadL + cLoc.col + 1))
+                            }
+                        }
+
+                        xOffset += pw
+                    }
+
+                    footerHairlineStr = bottomTeeRule
+                    frame += ANSI.moveTo(row: topRuleRow, col: 1) + ANSI.clearEOL + topTeeRule
+                    frame += ANSI.moveTo(row: headerRow, col: 1) + ANSI.clearEOL + headerRowStr
+
+                    for r in 0..<viewportHeight {
+                        var rowStr = ""
+                        for pIdx in paneCols.indices {
+                            let pw = paneWidths[pIdx]
+                            if pIdx > 0 {
+                                rowStr += "\(ANSI.dim)\(TUIGrammar.vrule)\(ANSI.reset)"
+                            }
+                            let (lines, scrollTop) = paneBodies[pIdx]
+                            let idx = scrollTop + r
+                            if idx < lines.count {
+                                rowStr += lines[idx].content
+                            } else {
+                                rowStr += String(repeating: " ", count: pw)
+                            }
+                        }
+                        frame += ANSI.moveTo(row: viewportStartRow + r, col: 1) + ANSI.clearEOL + rowStr
+                    }
                 }
             }
         }
 
-        // Bottom row: status / filter / command bar
+        // Row H-1: Footer hairline (terminating pane vertical rules with `┴`)
+        frame += ANSI.moveTo(row: footerHairlineRow, col: 1) + ANSI.clearEOL + footerHairlineStr
+
+        // Row H: Calm 2-part footer / filter / command / confirm bar
         let bottom = renderBottomBar()
         frame += ANSI.moveTo(row: rows, col: 1) + ANSI.clearEOL + bottom.content
         if let barCol = bottom.cursorCol {
@@ -2062,7 +2186,10 @@ final class ThunkTUI {
         let modePlain: String
         switch engine.mode {
         case .nav:
-            if engine.pendingDeleteKey {
+            if helpOpen {
+                modePlain = "keys"
+                modeBadge = "\(ANSI.accent)keys\(ANSI.reset)"
+            } else if engine.pendingDeleteKey {
                 modePlain = "dd?"
                 modeBadge = "\(ANSI.bold)\(ANSI.red)dd?\(ANSI.reset)"
             } else {
@@ -2074,15 +2201,15 @@ final class ThunkTUI {
             modeBadge = "\(ANSI.bold)\(ANSI.blue)edit\(ANSI.reset)"
         case .filter:
             modePlain = "/ filter"
-            modeBadge = "\(ANSI.bold)\(ANSI.yellow)/ filter\(ANSI.reset)"
+            modeBadge = "\(ANSI.bold)\(ANSI.accent)/ filter\(ANSI.reset)"
         case .command:
             modePlain = ": cmd"
-            modeBadge = "\(ANSI.bold)\(ANSI.yellow): cmd\(ANSI.reset)"
+            modeBadge = "\(ANSI.bold)\(ANSI.accent): cmd\(ANSI.reset)"
         }
 
         let weekLower = engine.document.weekId.lowercased()
         let threadWord = visColCount == 1 ? "thread" : "threads"
-        var metaParts = ["\(weekLower)"]
+        var metaParts = [weekLower]
         if cols >= 44 {
             metaParts.append("\(visColCount) \(threadWord)")
         }
@@ -2090,17 +2217,17 @@ final class ThunkTUI {
             metaParts.append("zoom")
         }
 
-        let leftPlain = "thunk · " + metaParts.joined(separator: " · ")
+        let leftPlain = "thunk  " + metaParts.joined(separator: " · ")
         let rightW = DisplayWidth.width(of: modePlain)
         let maxLeftW = max(10, cols - rightW - 2)
 
         let leftStyled: String
         let actualLeftW: Int
         if DisplayWidth.width(of: leftPlain) <= maxLeftW {
-            leftStyled = "\(ANSI.bold)thunk\(ANSI.reset)\(ANSI.dim) · \(metaParts.joined(separator: " · "))\(ANSI.reset)"
+            leftStyled = "\(ANSI.bold)thunk\(ANSI.reset)\(ANSI.dim)  \(metaParts.joined(separator: " · "))\(ANSI.reset)"
             actualLeftW = DisplayWidth.width(of: leftPlain)
         } else {
-            let shortMeta = DisplayWidth.truncate(" · \(weekLower)", maxWidth: max(0, maxLeftW - 5))
+            let shortMeta = DisplayWidth.truncate("  \(weekLower)", maxWidth: max(0, maxLeftW - 5))
             leftStyled = "\(ANSI.bold)thunk\(ANSI.reset)\(ANSI.dim)\(shortMeta)\(ANSI.reset)"
             actualLeftW = 5 + DisplayWidth.width(of: shortMeta)
         }
@@ -2130,19 +2257,17 @@ final class ThunkTUI {
             let rawTitle = col.title.isEmpty ? "untitled" : col.title
             let title = DisplayWidth.truncate(rawTitle, maxWidth: maxTabTitleW)
             let titleW = DisplayWidth.width(of: title)
+            let plainW = 1 + 1 + titleW
             if isFocused {
-                // [stem title]
-                let plainW = 1 + 1 + 1 + titleW + 1
-                let styled = "\(ANSI.reverse)\(ANSI.bold)[\(col.stem.rawValue) \(title)]\(ANSI.reset)"
+                // Grammar: active tab uses bold + underline (never a heavy inverted [box])
+                let styled = "\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.activeTab)\(title)\(ANSI.reset)"
                 return TabItem(colIndex: colIdx, isFocused: true, plainWidth: plainW, styled: styled)
             } else {
-                let plainW = 1 + 1 + titleW
                 let styled = "\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.dim)\(title)\(ANSI.reset)"
                 return TabItem(colIndex: colIdx, isFocused: false, plainWidth: plainW, styled: styled)
             }
         }
 
-        // Expand window around focusedIdx to fit inside `cols`
         var start = focusedIdx
         var end = focusedIdx
         var usedW = tabs[focusedIdx].plainWidth
@@ -2183,7 +2308,7 @@ final class ThunkTUI {
             parts.append("\(ANSI.dim)›\(ANSI.reset)")
         }
 
-        return parts.joined(separator: " ")
+        return parts.joined(separator: "  ")
     }
 
     private func renderWideColumnHeader(
@@ -2198,14 +2323,13 @@ final class ThunkTUI {
             return false
         }()
 
-        let marker = isFocusedColumn ? "▸ " : "  "
-        let prefixW = 4 // "▸ " (2) + stem (1) + " " (1)
+        // Grammar Row Anatomy: Col 0 = physical stem, Col 1 = breathing space, Col 2+ = title
+        let prefixW = 2
 
         if isEditingHeader {
             let textW = max(1, width - prefixW)
             let full = String(editChars)
             let cursorDisplayOffset = DisplayWidth.width(of: String(editChars[0..<editCursor]))
-            // Horizontal scroll if header edit exceeds pane width
             var visibleSlice = full
             var relCursor = cursorDisplayOffset
             if cursorDisplayOffset >= textW {
@@ -2221,7 +2345,7 @@ final class ThunkTUI {
             }
             let clipped = DisplayWidth.truncate(visibleSlice, maxWidth: textW, ellipsis: "")
             let padded = DisplayWidth.padRight(clipped, to: textW)
-            let styled = "\(ANSI.bold)\(col.stem.ansiColor)\(marker)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.underline)\(padded)\(ANSI.reset)"
+            let styled = "\(ANSI.bold)\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.underline)\(padded)\(ANSI.reset)"
             return (styled, min(width - 1, prefixW + relCursor))
         }
 
@@ -2233,17 +2357,17 @@ final class ThunkTUI {
         let titleW = DisplayWidth.width(of: title)
         let padCount = max(0, width - prefixW - titleW - tagW)
         let pad = String(repeating: " ", count: padCount)
+        let tagPart = col.triage.map { " \($0.ansiColor)\($0.rawValue)\(ANSI.reset)" } ?? ""
 
         if isHeaderSelected {
-            let plain = "\(marker)\(col.stem.rawValue) \(title)\(tagStr)\(pad)"
-            return ("\(ANSI.reverse)\(ANSI.bold)\(plain)\(ANSI.reset)", nil)
+            // Grammar: tight state-colored SGR 7 reverse tag ONLY on focused title (never padded across full width!)
+            let styled = "\(ANSI.bold)\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(col.stem.ansiSelected)\(title)\(ANSI.reset)\(tagPart)\(pad)"
+            return (styled, nil)
         } else if isFocusedColumn {
-            let tagPart = col.triage.map { " \($0.ansiColor)\($0.rawValue)\(ANSI.reset)" } ?? ""
-            let styled = "\(ANSI.bold)▸\(ANSI.reset) \(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.bold)\(ANSI.underline)\(title)\(ANSI.reset)\(tagPart)\(pad)"
+            let styled = "\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.activeTab)\(title)\(ANSI.reset)\(tagPart)\(pad)"
             return (styled, nil)
         } else {
-            let tagPart = col.triage.map { " \($0.ansiColor)\($0.rawValue)\(ANSI.reset)" } ?? ""
-            let styled = "  \(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.dim)\(title)\(ANSI.reset)\(tagPart)\(pad)"
+            let styled = "\(col.stem.ansiColor)\(col.stem.rawValue)\(ANSI.reset) \(ANSI.dim)\(title)\(ANSI.reset)\(tagPart)\(pad)"
             return (styled, nil)
         }
     }
@@ -2291,13 +2415,14 @@ final class ThunkTUI {
             guard let eIdx = row.entryIndex, let bullet = row.item else { continue }
             let isSelected = isFocusedColumn && engine.selection.entryIndex == eIdx
             let isEditingRow = isSelected && isEditMode
+            let isNarrow = cols <= TUIGrammar.narrowBreakpoint
 
             let rowStart = lines.count
-            let cappedIndent = min(bullet.indent, max(0, (width - 14) / 2))
-            let markerPlain = isSelected ? (isEditingRow ? "▎" : "▸") : " "
-            // Layout: <marker 1><space 1><indent*2><stem 1><space 1><text...>
-            let prefixW = 2 + cappedIndent * 2 + 2
-            let textW = max(6, width - prefixW)
+            let cappedIndent = min(bullet.indent, max(0, (width - 12) / 2))
+            // Grammar Row Anatomy: Col 0 = physical stem (or indent), Col 1 = breathing space, Col 2+ = content
+            let prefixW = cappedIndent * 2 + 2
+            let rightReserve = (isNarrow && isSelected && !isEditingRow) ? 2 : 0
+            let textW = max(6, width - prefixW - rightReserve)
 
             let foldBadgePlain = row.isFolded ? " ▸ \(row.hiddenDescendantCount)" : ""
             let foldBadgeW = DisplayWidth.width(of: foldBadgePlain)
@@ -2306,7 +2431,6 @@ final class ThunkTUI {
             let wrapped = DisplayWidth.wrapChars(chars, maxWidth: textW)
 
             if isEditingRow {
-                // Locate cursor across wrapped segments
                 var found = false
                 for (segIdx, seg) in wrapped.enumerated() {
                     let isLast = (segIdx == wrapped.count - 1)
@@ -2322,6 +2446,9 @@ final class ThunkTUI {
                     cursorLocal = (rowStart + wrapped.count - 1, min(width - 1, prefixW + lastSeg.width))
                 }
             }
+
+            let effectiveStem = bullet.stem
+            let isQuiet = (effectiveStem == .done || effectiveStem == .idle)
 
             for (segIdx, seg) in wrapped.enumerated() {
                 let isFirst = (segIdx == 0)
@@ -2342,48 +2469,52 @@ final class ThunkTUI {
 
                 let padCount = max(0, textW - lineTextW - (appendFold ? foldBadgeW : 0))
                 let pad = String(repeating: " ", count: padCount)
+                let indentStyled = String(repeating: "\(ANSI.dim)\(TUIGrammar.vrule) \(ANSI.reset)", count: cappedIndent)
 
-                if isSelected && !isEditingRow {
-                    // Clean host-respecting reverse selection highlight
-                    let indentPlain = String(repeating: "│ ", count: cappedIndent)
-                    let stemPlain = isFirst ? (bullet.stem.map { "\($0.rawValue) " } ?? "· ") : "  "
-                    let leadPlain = isFirst ? "\(markerPlain) \(indentPlain)\(stemPlain)" : "  \(indentPlain)  "
-                    let foldPart = appendFold ? foldBadgePlain : ""
-                    let styled = "\(ANSI.reverse)\(leadPlain)\(lineText)\(foldPart)\(pad)\(ANSI.reset)"
-                    lines.append(StyledLine(content: styled))
-                } else {
-                    let indentStyled = String(repeating: "\(ANSI.dim)│ \(ANSI.reset)", count: cappedIndent)
-                    let stemStyled: String
-                    if isFirst {
-                        if let st = bullet.stem {
-                            stemStyled = "\(st.ansiColor)\(st.rawValue)\(ANSI.reset) "
-                        } else {
-                            stemStyled = "\(ANSI.dim)·\(ANSI.reset) "
-                        }
-                    } else {
-                        stemStyled = "  "
-                    }
-
-                    let leadStyled: String
-                    if isFirst {
-                        let mStyled = isEditingRow ? "\(ANSI.bold)\(ANSI.blue)\(markerPlain)\(ANSI.reset)" : " "
-                        leadStyled = "\(mStyled) \(indentStyled)\(stemStyled)"
-                    } else {
-                        leadStyled = "  \(indentStyled)  "
-                    }
-
-                    let bodyStyled: String
+                // Col 0 physical stem: tight state-colored SGR 7 reverse on focused stem only (never full-width bar!)
+                let stemStyled: String
+                if isFirst {
                     if isEditingRow {
-                        bodyStyled = "\(ANSI.underline)\(lineText)\(ANSI.reset)"
-                    } else if bullet.stem == .done {
-                        bodyStyled = "\(ANSI.dim)\(lineText)\(ANSI.reset)"
+                        stemStyled = "\(ANSI.bold)\(ANSI.blue)▎\(ANSI.reset) "
+                    } else if isSelected {
+                        let glyph = effectiveStem?.rawValue ?? "·"
+                        let rev = effectiveStem?.ansiSelected ?? ANSI.reverse
+                        stemStyled = "\(rev)\(glyph)\(ANSI.reset) "
+                    } else if let st = effectiveStem {
+                        let bld = (st == .error || st == .blocked) ? ANSI.bold : ""
+                        stemStyled = "\(bld)\(st.ansiColor)\(st.rawValue)\(ANSI.reset) "
                     } else {
-                        bodyStyled = lineText
+                        stemStyled = "\(ANSI.dim)·\(ANSI.reset) "
                     }
-
-                    let foldStyled = appendFold ? "\(ANSI.dim)\(foldBadgePlain)\(ANSI.reset)" : ""
-                    lines.append(StyledLine(content: "\(leadStyled)\(bodyStyled)\(foldStyled)\(pad)"))
+                } else {
+                    stemStyled = "  "
                 }
+
+                let bodyStyled: String
+                if isEditingRow {
+                    bodyStyled = "\(ANSI.underline)\(lineText)\(ANSI.reset)"
+                } else if isSelected {
+                    bodyStyled = "\(ANSI.bold)\(lineText)\(ANSI.reset)"
+                } else if isQuiet {
+                    bodyStyled = "\(ANSI.dim)\(lineText)\(ANSI.reset)"
+                } else {
+                    bodyStyled = lineText
+                }
+
+                let foldStyled = appendFold ? "\(ANSI.dim)\(foldBadgePlain)\(ANSI.reset)" : ""
+                let rightEdge: String
+                if rightReserve > 0 {
+                    if isFirst {
+                        let accent = effectiveStem?.ansiColor ?? ANSI.accent
+                        rightEdge = " \(ANSI.bold)\(accent)\(TUIGrammar.drillIndicator)\(ANSI.reset)"
+                    } else {
+                        rightEdge = "  "
+                    }
+                } else {
+                    rightEdge = ""
+                }
+
+                lines.append(StyledLine(content: "\(indentStyled)\(stemStyled)\(bodyStyled)\(foldStyled)\(pad)\(rightEdge)"))
             }
 
             if isSelected {
@@ -2392,6 +2523,96 @@ final class ThunkTUI {
         }
 
         return (lines, selectedRange, cursorLocal)
+    }
+
+    private func renderHelpOverlay(startRow: Int, endRow: Int) -> String {
+        guard endRow >= startRow else { return "" }
+        var out = ""
+        let narrow = cols < 76
+        let navKeys: [(String, String)] = [
+            ("h / l", "switch thread"),
+            ("j / k", "move row"),
+            ("H / L / J / K", "move subtree"),
+            ("< / >", "promote / demote"),
+            ("tab / space", "fold / unfold"),
+            ("z", "toggle zoom"),
+            ("/  and  :", "filter / command"),
+            ("q", "quit")
+        ]
+        let editKeys: [(String, String)] = [
+            ("i / enter", "edit focused"),
+            ("o / O", "new sibling below / above"),
+            ("a / n", "inbox capture / new thread"),
+            ("s / S", "cycle stem / clear stem"),
+            ("1 / 2 / 3", "toggle →team / →keep / →drop"),
+            ("dd / ctrl-d", "delete subtree or thread"),
+            ("u / ctrl-r", "undo / redo"),
+            ("y", "copy markdown (osc 52)")
+        ]
+
+        // Clear overlay area first
+        for r in startRow...endRow {
+            out += ANSI.moveTo(row: r, col: 1) + ANSI.clearEOL
+        }
+
+        let titleLeft = narrow ? "keybinds" : "keybinds   thunk tui"
+        let titleRight = "? or esc close"
+        let tGap = max(1, cols - DisplayWidth.width(of: titleLeft) - DisplayWidth.width(of: titleRight))
+        out += ANSI.moveTo(row: startRow, col: 1) + "\(ANSI.bold)\(titleLeft)\(ANSI.reset)" + String(repeating: " ", count: tGap) + "\(ANSI.dim)\(titleRight)\(ANSI.reset)"
+        if startRow + 1 <= endRow {
+            out += ANSI.moveTo(row: startRow + 1, col: 1) + "\(ANSI.dim)\(String(repeating: String(TUIGrammar.hairline), count: cols))\(ANSI.reset)"
+        }
+
+        let contentStart = startRow + 2
+        let legendRow = endRow
+        let legendRuleRow = endRow - 1
+
+        if !narrow {
+            let splitCol = min(cols / 2, 44)
+            if contentStart <= legendRuleRow - 1 {
+                out += ANSI.moveTo(row: contentStart, col: 1) + "\(ANSI.bold)navigation & spatial\(ANSI.reset)"
+                out += ANSI.moveTo(row: contentStart, col: splitCol) + "\(ANSI.dim)\(TUIGrammar.vrule)\(ANSI.reset)  \(ANSI.bold)editing & actions\(ANSI.reset)"
+            }
+            for i in 0..<max(navKeys.count, editKeys.count) {
+                let r = contentStart + 1 + i
+                if r >= legendRuleRow { break }
+                if i < navKeys.count {
+                    let k = DisplayWidth.padRight(navKeys[i].0, to: 15)
+                    let d = DisplayWidth.truncate(navKeys[i].1, maxWidth: max(6, splitCol - 18))
+                    out += ANSI.moveTo(row: r, col: 1) + "\(ANSI.accent)\(k)\(ANSI.reset)\(d)"
+                }
+                out += ANSI.moveTo(row: r, col: splitCol) + "\(ANSI.dim)\(TUIGrammar.vrule)\(ANSI.reset)"
+                if i < editKeys.count {
+                    let k = DisplayWidth.padRight(editKeys[i].0, to: 13)
+                    let d = DisplayWidth.truncate(editKeys[i].1, maxWidth: max(6, cols - splitCol - 16))
+                    out += ANSI.moveTo(row: r, col: splitCol + 3) + "\(ANSI.accent)\(k)\(ANSI.reset)\(d)"
+                }
+            }
+        } else {
+            var r = contentStart
+            for (k, d) in navKeys + editKeys {
+                if r >= legendRuleRow { break }
+                let kp = DisplayWidth.padRight(k, to: 14)
+                let dp = DisplayWidth.truncate(d, maxWidth: max(6, cols - 15))
+                out += ANSI.moveTo(row: r, col: 1) + "\(ANSI.accent)\(kp)\(ANSI.reset)\(dp)"
+                r += 1
+            }
+        }
+
+        if legendRuleRow > contentStart {
+            out += ANSI.moveTo(row: legendRuleRow, col: 1) + "\(ANSI.dim)\(String(repeating: String(TUIGrammar.hairline), count: cols))\(ANSI.reset)"
+        }
+        if legendRow > contentStart {
+            let legendItems = StatusSignal.canonicalOrder.map { sig -> String in
+                let lbl = narrow ? "\(sig.tuiStem) \(sig.key)" : "\(sig.tuiStem) \(sig.key) (\(sig.tuiBar))"
+                let col = sig == .idle ? ANSI.dim : sig.ansiForegroundSGR
+                return "\(col)\(lbl)\(ANSI.reset)"
+            }
+            let sep = narrow ? "  " : "   "
+            out += ANSI.moveTo(row: legendRow, col: 1) + legendItems.joined(separator: sep)
+        }
+
+        return out
     }
 
     private func adjustScrollTop(
@@ -2425,62 +2646,99 @@ final class ThunkTUI {
     }
 
     private func renderBottomBar() -> (content: String, cursorCol: Int?) {
+        let isNarrow = cols <= TUIGrammar.narrowBreakpoint
+
+        if helpOpen {
+            let txt = DisplayWidth.truncate("press ? or esc to return", maxWidth: cols)
+            return ("\(ANSI.dim)\(txt)\(ANSI.reset)", nil)
+        }
+
         switch engine.mode {
         case .filter:
-            let prefix = "/ "
-            let prefixW = 2
+            let prefix = "/"
+            let prefixW = 1
             let query = String(barChars)
             let matchCount = engine.visibleColumnIndices().count
-            let rightHint = cols >= 44 ? "  \(matchCount) matched" : ""
+            let rightHint = isNarrow ? " \(matchCount)" : "  ↵ apply   esc clear"
             let rightW = DisplayWidth.width(of: rightHint)
-            let budget = max(8, cols - prefixW - rightW)
+            let budget = max(6, cols - prefixW - rightW)
             let clipped = DisplayWidth.truncate(query, maxWidth: budget, ellipsis: "")
             let cursorOffset = DisplayWidth.width(of: String(barChars[0..<barCursor]))
             let gap = max(0, cols - prefixW - DisplayWidth.width(of: clipped) - rightW)
-            let content = "\(ANSI.bold)\(ANSI.yellow)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
+            let content = "\(ANSI.bold)\(ANSI.accent)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
             return (content, min(cols - 1, prefixW + min(budget, cursorOffset)))
 
         case .command:
-            let prefix = ": "
-            let prefixW = 2
+            let prefix = ":"
+            let prefixW = 1
             let cmd = String(barChars)
             let rightHint = cols >= 64 ? "  week [prev|next|YYYY-Www] · carry · reload · q" : (cols >= 44 ? "  week · carry · reload · q" : "")
             let rightW = DisplayWidth.width(of: rightHint)
-            let budget = max(8, cols - prefixW - rightW)
+            let budget = max(6, cols - prefixW - rightW)
             let clipped = DisplayWidth.truncate(cmd, maxWidth: budget, ellipsis: "")
             let cursorOffset = DisplayWidth.width(of: String(barChars[0..<barCursor]))
             let gap = max(0, cols - prefixW - DisplayWidth.width(of: clipped) - rightW)
-            let content = "\(ANSI.bold)\(ANSI.yellow)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
+            let content = "\(ANSI.bold)\(ANSI.accent)\(prefix)\(ANSI.reset)\(clipped)\(String(repeating: " ", count: gap))\(ANSI.dim)\(rightHint)\(ANSI.reset)"
             return (content, min(cols - 1, prefixW + min(budget, cursorOffset)))
 
         case .edit:
-            let hint: String
-            if oneShotCapture {
-                hint = cols >= 54 ? "capture · enter/esc save & exit · tab indent" : "capture · enter/esc save"
-            } else {
-                hint = cols >= 70
-                    ? "edit · enter commit+next · esc done · tab/s-tab indent"
-                    : "edit · enter next · esc done · tab indent"
-            }
-            return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
+            let leftPlain = oneShotCapture
+                ? "[↵] save & exit   [esc] done"
+                : (isNarrow ? "[↵] next  [esc] done" : "[↵] commit+next   [esc] done   [tab] indent")
+            let rightPlain = oneShotCapture ? "capture" : "edit"
+            let rightW = DisplayWidth.width(of: rightPlain)
+            let leftClipped = DisplayWidth.truncate(leftPlain, maxWidth: max(6, cols - rightW - 2))
+            let gap = max(1, cols - DisplayWidth.width(of: leftClipped) - rightW)
+            let content = "\(ANSI.dim)\(leftClipped)\(ANSI.reset)" + String(repeating: " ", count: gap) + "\(ANSI.bold)\(ANSI.blue)\(rightPlain)\(ANSI.reset)"
+            return (content, nil)
 
         case .nav:
             if engine.pendingDeleteKey {
-                let msg = DisplayWidth.truncate("d_ press d again to delete · esc cancel", maxWidth: cols)
-                return ("\(ANSI.bold)\(ANSI.red)\(msg)\(ANSI.reset)", nil)
+                let prompt = DisplayWidth.truncate("press d again to delete · esc cancel", maxWidth: max(6, cols - 2))
+                return ("\(ANSI.bold)\(ANSI.red)┆\(ANSI.reset) \(ANSI.bold)\(prompt)\(ANSI.reset)", nil)
             }
             if let status = statusText {
-                let msg = DisplayWidth.truncate(status, maxWidth: cols)
-                return ("\(ANSI.yellow)\(msg)\(ANSI.reset)", nil)
+                let rightPlain = "? keys"
+                let rightW = DisplayWidth.width(of: rightPlain)
+                let msg = DisplayWidth.truncate(status, maxWidth: max(6, cols - rightW - 4))
+                let gap = max(1, cols - 2 - DisplayWidth.width(of: msg) - rightW)
+                let content = "\(ANSI.accent)•\(ANSI.reset) \(msg)" + String(repeating: " ", count: gap) + "\(ANSI.dim)\(rightPlain)\(ANSI.reset)"
+                return (content, nil)
             }
             if !engine.filterQuery.isEmpty {
-                let msg = DisplayWidth.truncate("filter: \(engine.filterQuery) (esc clear)", maxWidth: cols)
-                return ("\(ANSI.yellow)\(msg)\(ANSI.reset)", nil)
+                let left = DisplayWidth.truncate("/\(engine.filterQuery)", maxWidth: max(6, cols - 14))
+                let right = "esc clear"
+                let gap = max(1, cols - DisplayWidth.width(of: left) - DisplayWidth.width(of: right))
+                return ("\(ANSI.accent)\(left)\(ANSI.reset)" + String(repeating: " ", count: gap) + "\(ANSI.dim)\(right)\(ANSI.reset)", nil)
             }
-            let hint = cols >= 96
-                ? "h/l col  j/k row  i edit  o new  a inbox  s stem  tab fold  dd del  u undo  z zoom  / filter  : cmd  ? help  q quit"
-                : "hjkl · i edit · a inbox · tab fold · dd/u · ? · q"
-            return ("\(ANSI.dim)\(DisplayWidth.truncate(hint, maxWidth: cols))\(ANSI.reset)", nil)
+
+            // Calm 2-part footer (spec/tui-grammar.md): 1-2 contextual actions left · global escapes right
+            let rightPlain = isNarrow ? ": cmd  ? keys" : "/ filter   : cmd   ? keys"
+            let rightW = DisplayWidth.width(of: rightPlain)
+            let leftBudget = max(0, cols - rightW - 2)
+
+            let actions: [(key: String, label: String, primary: Bool)] = isNarrow
+                ? [("[i]", "edit", true), ("[a]", "inbox", false)]
+                : [("[i]", "edit", true), ("[o]", "item", false), ("[a]", "inbox", false), ("[s]", "stem", false)]
+
+            var leftStyled = ""
+            var leftW = 0
+            for (idx, act) in actions.enumerated() {
+                let sep = idx > 0 ? (isNarrow ? "  " : "   ") : ""
+                let segW = DisplayWidth.width(of: sep) + DisplayWidth.width(of: act.key) + 1 + DisplayWidth.width(of: act.label)
+                if leftW + segW > leftBudget { break }
+                leftStyled += sep
+                if act.primary {
+                    leftStyled += "\(ANSI.accent)\(ANSI.bold)\(act.key)\(ANSI.reset) \(act.label)"
+                } else {
+                    leftStyled += "\(ANSI.dim)\(act.key) \(act.label)\(ANSI.reset)"
+                }
+                leftW += segW
+            }
+
+            let gap = max(1, cols - leftW - rightW)
+            let content = leftStyled + String(repeating: " ", count: gap) + "\(ANSI.dim)\(rightPlain)\(ANSI.reset)"
+            return (content, nil)
         }
     }
 }
@@ -2544,14 +2802,18 @@ func runTUISelfTests() -> [String] {
     check(keepPlain.contains("Swarm Envelope"), "ls --tag keep includes →keep thread")
     check(!keepPlain.contains("Q1 Planning"), "ls --tag keep excludes →team thread")
 
-    // 3. `thunk up` ANSI-16 discipline (ZERO 24-bit RGB escapes)
+    // 3. `thunk up` ANSI-16 discipline (ZERO 24-bit RGB escapes) + TUIGrammar ledger
     let upNarrow = formatCLIUp(document: doc, foldedKeys: [], cols: 54, useColor: true)
-    check(!upNarrow.contains("\u{1B}[38;2;"), "up must NEVER emit 24-bit foreground RGB escapes")
-    check(!upNarrow.contains("\u{1B}[48;2;"), "up must NEVER emit 24-bit background RGB escapes")
+    check(!upNarrow.contains("\u{1B}[38;2;"), "up must NEVER emit 24-bit foreground RGB escapes") // dg-audit-ignore-line
+    check(!upNarrow.contains("\u{1B}[48;2;"), "up must NEVER emit 24-bit background RGB escapes") // dg-audit-ignore-line
     check(upNarrow.contains("thunk"), "up header contains lowercase thunk")
     check(upNarrow.contains("2026-w48"), "up header uses lowercase week chrome")
     check(upNarrow.contains(ANSI.blue), "up uses ANSI-16 blue for working stem")
     check(upNarrow.contains(ANSI.yellow), "up uses ANSI-16 yellow for blocked stem")
+    check(upNarrow.contains("╍") && upNarrow.contains("━"), "up renders TUIGrammar proportional ledger bar")
+
+    let segs = TUIGrammar.ledgerSegments(counts: [.error: 1, .blocked(nil): 2, .working: 1, .done: 1], width: 20)
+    check(segs.count == 4 && segs[0].signal == .error && segs.reduce(0) { $0 + $1.width } + 3 == 20, "TUIGrammar.ledgerSegments fills exact width with 1-cell gaps")
 
     // 4. UTF-8 display width & word wrapping
     check(DisplayWidth.width(of: "◦ Swarm →keep") == 13, "Stem & arrow display width is 1 each")
